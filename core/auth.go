@@ -26,6 +26,20 @@ func AnonEmail(key string) string {
 	return fmt.Sprintf(AnonEmailFormat, strings.ToLower(key))
 }
 
+// IsAnonEmail reports whether email uses the anonymous wallet-registration
+// format (AnonEmailFormat). The prefix and domain are derived from the format
+// string so the check stays in sync with AnonEmail. The comparison is
+// case-insensitive and trims surrounding whitespace so callers cannot evade
+// it with casing tricks.
+func IsAnonEmail(email string) bool {
+	prefix, domain, found := strings.Cut(AnonEmailFormat, "%s")
+	if !found {
+		return false
+	}
+	lower := strings.ToLower(strings.TrimSpace(email))
+	return strings.HasPrefix(lower, prefix) && strings.HasSuffix(lower, domain)
+}
+
 func GenerateSecurityToken() string {
 	const charset = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 	b := make([]byte, 6)

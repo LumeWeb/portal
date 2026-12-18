@@ -127,6 +127,107 @@ func TestUserService_CreateAccount(t *testing.T) {
 	}, coreTesting.WithServiceFactory(core.USER_SERVICE, service.NewUserService))
 }
 
+// TestUserService_CreateAccount_RejectsAnonEmailWithoutInternalOption covers
+// the anon-email squatting invariant: the anon_*@local.invalid format is
+// reserved for the internal wallet-registration path, so any caller that has
+// not opted in explicitly must be rejected. Without this, an attacker could
+// pre-create the email of a wallet address and permanently lock the
+// legitimate owner out of registering.
+func TestUserService_CreateAccount_RejectsAnonEmailWithoutInternalOption(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		userService := core.GetService[core.UserService](ctx, core.USER_SERVICE)
+		require.NotNil(tb, userService)
+
+		anonEmail := core.AnonEmail("0xdeadbeefcafe")
+		_, err := userService.CreateAccount(context.Background(), anonEmail, "password", false)
+		require.Error(tb, err)
+
+		acctErr := core.AsAccountError(err)
+		require.NotNil(tb, acctErr)
+		assert.Equal(tb, core.ErrKeyAnonEmailReserved, acctErr.Key)
+
+		// No account must have been created.
+		exists, _, err := userService.EmailExists(context.Background(), anonEmail)
+		require.NoError(tb, err)
+		assert.False(tb, exists)
+	}, coreTesting.WithServiceFactory(core.USER_SERVICE, service.NewUserService))
+}
+
+// TestUserService_CreateAccount_AnEmailWithInternalOption verifies that the
+// internal wallet-registration path can still create anon-format accounts by
+// opting in explicitly.
+func TestUserService_CreateAccount_AnEmailWithInternalOption(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		userService := core.GetService[core.UserService](ctx, core.USER_SERVICE)
+		require.NotNil(tb, userService)
+
+		anonEmail := core.AnonEmail("0xdeadbeefcafe")
+		user, err := userService.CreateAccount(context.Background(), anonEmail, "password", false,
+			core.WithInternalAnonEmail(true))
+		require.NoError(tb, err)
+		require.NotNil(tb, user)
+		assert.Equal(tb, anonEmail, user.Email)
+
+		exists, _, err := userService.EmailExists(context.Background(), anonEmail)
+		require.NoError(tb, err)
+		assert.True(tb, exists)
+	}, coreTesting.WithServiceFactory(core.USER_SERVICE, service.NewUserService))
+}
+
+// TestUserService_UpdateAccountEmail_RejectsAnonEmail covers the second write
+// path into the anon email namespace: changing an existing account's email to
+// an unclaimed anon_*@local.invalid address would squat the format and lock
+// out the matching wallet registration.
+func TestUserService_UpdateAccountEmail_RejectsAnonEmail(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		userService := core.GetService[core.UserService](ctx, core.USER_SERVICE)
+		require.NotNil(tb, userService)
+
+		user, err := userService.CreateAccount(context.Background(), "owner@example.com", "password", false)
+		require.NoError(tb, err)
+
+		err = userService.UpdateAccountEmail(context.Background(), user.ID, core.AnonEmail("0xdeadbeefcafe"), "password")
+		require.Error(tb, err)
+		acctErr := core.AsAccountError(err)
+		require.NotNil(tb, acctErr)
+		assert.Equal(tb, core.ErrKeyAnonEmailReserved, acctErr.Key)
+
+		// The account email must be unchanged.
+		exists, _, err := userService.EmailExists(context.Background(), "owner@example.com")
+		require.NoError(tb, err)
+		assert.True(tb, exists)
+		anonExists, _, err := userService.EmailExists(context.Background(), core.AnonEmail("0xdeadbeefcafe"))
+		require.NoError(tb, err)
+		assert.False(tb, anonExists)
+	}, coreTesting.WithServiceFactory(core.USER_SERVICE, service.NewUserService))
+}
+
+// TestUserService_UpdateAccountInfo_RejectsAnonEmail pins the centralized
+// guard: any map-based update carrying an anon-format email is rejected,
+// regardless of which caller supplies it.
+func TestUserService_UpdateAccountInfo_RejectsAnonEmail(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		userService := core.GetService[core.UserService](ctx, core.USER_SERVICE)
+		require.NotNil(tb, userService)
+
+		user, err := userService.CreateAccount(context.Background(), "owner@example.com", "password", false)
+		require.NoError(tb, err)
+
+		err = userService.UpdateAccountInfo(context.Background(), user.ID, map[string]any{
+			"email": core.AnonEmail("0xdeadbeefcafe"),
+		})
+		require.Error(tb, err)
+		acctErr := core.AsAccountError(err)
+		require.NotNil(tb, acctErr)
+		assert.Equal(tb, core.ErrKeyAnonEmailReserved, acctErr.Key)
+
+		// Non-email updates must be unaffected.
+		require.NoError(tb, userService.UpdateAccountInfo(context.Background(), user.ID, map[string]any{
+			"verified": true,
+		}))
+	}, coreTesting.WithServiceFactory(core.USER_SERVICE, service.NewUserService))
+}
+
 func TestUserService_UpdateAccountName(t *testing.T) {
 	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
 		userService := core.GetService[core.UserService](ctx, core.USER_SERVICE)
