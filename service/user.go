@@ -242,6 +242,14 @@ func (u UserServiceDefault) CreateAccount(ctx context.Context, email string, pas
 		opt(&opts)
 	}
 
+	// The anon_*@local.invalid format is reserved for the internal key-identity
+	// registration path. Rejecting it here (instead of at individual call sites)
+	// protects every current and future caller from squatting anon emails, which
+	// would otherwise permanently lock out the matching wallet address.
+	if core.IsAnonEmail(email) && !opts.InternalAnonEmail {
+		return nil, core.NewAccountError(core.ErrKeyAnonEmailReserved, nil)
+	}
+
 	result, err := core.MetricTrackResult(
 		userInternal.UserOperationDuration.WithLabelValues(userInternal.LabelOpCreate),
 		userInternal.UserOperationFailed.WithLabelValues(userInternal.LabelOpCreate),
@@ -422,6 +430,14 @@ func (u UserServiceDefault) UpdateAccountPassword(ctx context.Context, userId ui
 func (u UserServiceDefault) UpdateAccountInfo(ctx context.Context, userId uint, info map[string]any) error {
 	ctx, span := core.TraceMethod(ctx, "UserServiceDefault.UpdateAccountInfo")
 	defer span.End()
+
+	// Centralized guard for the anon email namespace: every map-based update
+	// path (UpdateAccountEmail, the email-change verification flow, and any
+	// future caller) must not be able to squat anon_*@local.invalid addresses.
+	// Only CreateAccount provisions that format, via WithInternalAnonEmail.
+	if newEmail, ok := info["email"].(string); ok && core.IsAnonEmail(newEmail) {
+		return core.NewAccountError(core.ErrKeyAnonEmailReserved, nil)
+	}
 
 	return core.MetricTrack(
 		userInternal.UserOperationDuration.WithLabelValues(userInternal.LabelOpUpdate),

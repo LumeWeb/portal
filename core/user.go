@@ -90,6 +90,20 @@ type CreateAccountOptions struct {
 	// BootstrapAdmin controls whether the first account in an empty database is
 	// promoted to the portal administrator. Enabled by default.
 	BootstrapAdmin bool
+	// InternalAnonEmail opts a caller into creating accounts whose email uses
+	// the anonymous wallet-registration format (AnonEmailFormat). Only the
+	// internal key-identity registration path should set this; all other
+	// callers must leave it false so they cannot squat anon emails.
+	InternalAnonEmail bool
+}
+
+// WithInternalAnonEmail opts a caller into the anon email format reserved for
+// internal wallet registration. Without it, CreateAccount rejects emails
+// matching AnonEmailFormat.
+func WithInternalAnonEmail(enabled bool) CreateAccountOption {
+	return func(o *CreateAccountOptions) {
+		o.InternalAnonEmail = enabled
+	}
 }
 
 // WithBootstrapAdmin controls whether CreateAccount promotes the first account

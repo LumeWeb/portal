@@ -12,6 +12,7 @@ const (
 	// Account creation errors
 	ErrKeyAccountCreationFailed ErrorType = "ErrAccountCreationFailed"
 	ErrKeyEmailAlreadyExists    ErrorType = "ErrEmailAlreadyExists"
+	ErrKeyAnonEmailReserved     ErrorType = "ErrAnonEmailReserved"
 	ErrKeyUpdatingSameEmail     ErrorType = "ErrUpdatingSameEmail"
 	ErrKeyPasswordHashingFailed ErrorType = "ErrPasswordHashingFailed"
 
@@ -85,6 +86,10 @@ var defaultAccountErrorMessages = map[ErrorType]ErrorDefinition{
 	ErrKeyEmailAlreadyExists: {
 		Key:     ErrKeyEmailAlreadyExists,
 		Message: "The email address provided is already in use.",
+	},
+	ErrKeyAnonEmailReserved: {
+		Key:     ErrKeyAnonEmailReserved,
+		Message: "The email address format is reserved for wallet-based registration.",
 	},
 	ErrKeyPasswordHashingFailed: {
 		Key:     ErrKeyPasswordHashingFailed,
@@ -263,6 +268,7 @@ var (
 		// Account creation errors
 		ErrKeyAccountCreationFailed: http.StatusInternalServerError,
 		ErrKeyEmailAlreadyExists:    http.StatusConflict,
+		ErrKeyAnonEmailReserved:     http.StatusBadRequest,
 		ErrKeyPasswordHashingFailed: http.StatusInternalServerError,
 
 		// Account role errors
