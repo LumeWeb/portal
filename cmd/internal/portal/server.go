@@ -28,7 +28,8 @@ func StartServer(cmd *cli.Command) error {
 
 	core.RegisterServicesFromPlugins()
 	core.RegisterKeyIdentityHandlersFromPlugins()
-	
+	core.RegisterAuthFlowsFromPlugins()
+
 	portal.NewActivePortal(ctx)
 
 	err = portal.Init()

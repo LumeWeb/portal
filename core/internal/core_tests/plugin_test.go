@@ -44,7 +44,7 @@ func TestRegisterPlugin_MissingComponent(t *testing.T) {
 		// No API, Protocol, Services, APIExtensions, or WebBundles
 	}
 
-	assert.PanicsWithValue(t, "plugin must have at least one of API, Protocol, Service, APIExtension, WebBundle, CronJob, or KeyIdentityHandler", func() {
+	assert.PanicsWithValue(t, "plugin must have at least one of API, Protocol, Service, APIExtension, WebBundle, CronJob, KeyIdentityHandler, or AuthFlow", func() {
 		core.RegisterPlugin(plugin)
 	})
 }
@@ -64,7 +64,7 @@ func TestRegisterPlugin_KeyIdentityHandler_NilHandlerAndEmptyTypeRejected(t *tes
 		},
 	}
 
-	assert.PanicsWithValue(t, "plugin must have at least one of API, Protocol, Service, APIExtension, WebBundle, CronJob, or KeyIdentityHandler", func() {
+	assert.PanicsWithValue(t, "plugin must have at least one of API, Protocol, Service, APIExtension, WebBundle, CronJob, KeyIdentityHandler, or AuthFlow", func() {
 		core.RegisterPlugin(plugin)
 	})
 }

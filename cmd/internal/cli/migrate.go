@@ -57,6 +57,7 @@ func migrateRenterdAction(ctx context.Context, cmd *cli.Command) error {
 
 	core.RegisterServicesFromPlugins()
 	core.RegisterKeyIdentityHandlersFromPlugins()
+	core.RegisterAuthFlowsFromPlugins()
 
 	portal.NewActivePortal(portalCtx)
 

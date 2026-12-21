@@ -46,3 +46,6 @@ pnpm-lock.yaml
 *.test
 etc.worktrees/
 .worktrees/
+
+# planning and analysis docs stay local
+*.md
