@@ -691,6 +691,7 @@ func ResetState() {
 	ResetErrorRegistry()
 	ResetMetrics()
 	ResetKeyIdentities()
+	ResetAuthFlows()
 
 	// Reset plugins
 	pluginsMu.Lock()

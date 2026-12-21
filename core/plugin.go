@@ -34,24 +34,25 @@ type PluginCronJob struct {
 }
 
 type PluginInfo struct {
-	ID                 string
-	Version            build.BuildInfo
-	Meta               MetaFactory
-	API                APIFactory
-	Protocol           ProtocolFactory
-	Services           ServicesFactory
-	APIExtensions      APIExtensionsFactory
-	Models             []any
-	Migrations         DBMigration
-	Depends            []string
-	CronJobs           []PluginCronJob
-	MailerTemplates    MailerTemplates
-	WebBundles         []*WebBundle
-	TargetApps         []string
-	Operations         WorkflowOperationsFactory
-	Workflows          WorkflowFactory
-	Metrics            []prometheus.Collector
+	ID                  string
+	Version             build.BuildInfo
+	Meta                MetaFactory
+	API                 APIFactory
+	Protocol            ProtocolFactory
+	Services            ServicesFactory
+	APIExtensions       APIExtensionsFactory
+	Models              []any
+	Migrations          DBMigration
+	Depends             []string
+	CronJobs            []PluginCronJob
+	MailerTemplates     MailerTemplates
+	WebBundles          []*WebBundle
+	TargetApps          []string
+	Operations          WorkflowOperationsFactory
+	Workflows           WorkflowFactory
+	Metrics             []prometheus.Collector
 	KeyIdentityHandlers []KeyIdentityHandlerRegistration
+	AuthFlows           []AuthFlowRegistration
 }
 
 type Configurable interface {
@@ -87,11 +88,20 @@ func RegisterPlugin(info PluginInfo) {
 		}
 	}
 
+	// Check if any AuthFlows are valid (non-nil Flow, non-empty Type)
+	hasAuthFlow := false
+	for _, f := range info.AuthFlows {
+		if f.Flow != nil && f.Type != "" {
+			hasAuthFlow = true
+			break
+		}
+	}
+
 	hasComponent := info.API != nil || info.Protocol != nil || info.Services != nil ||
 		info.APIExtensions != nil || len(info.WebBundles) > 0 || len(info.CronJobs) > 0 ||
-		hasKeyIdentityHandler
+		hasKeyIdentityHandler || hasAuthFlow
 	if !hasComponent {
-		panic("plugin must have at least one of API, Protocol, Service, APIExtension, WebBundle, CronJob, or KeyIdentityHandler")
+		panic("plugin must have at least one of API, Protocol, Service, APIExtension, WebBundle, CronJob, KeyIdentityHandler, or AuthFlow")
 	}
 
 	pluginsMu.Lock()

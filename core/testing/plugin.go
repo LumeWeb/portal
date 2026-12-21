@@ -743,9 +743,10 @@ func WithPlugins(plugins ...core.PluginInfo) TestContextBuilderOption {
 			registeredPlugins = append(registeredPlugins, plugin.ID)
 		}
 
-		// Register key identity handlers from all registered plugins
+		// Register key identity handlers and auth flows from all registered plugins
 		// (including those registered above via WithPlugins)
 		core.RegisterKeyIdentityHandlersFromPlugins()
+		core.RegisterAuthFlowsFromPlugins()
 
 		return ctx, nil
 	}
