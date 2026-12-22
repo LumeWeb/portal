@@ -171,6 +171,13 @@ func (r AuthRequest) clone() AuthRequest {
 // never interpreted by core.
 const AuthOptAssertedIdentity = "assertedIdentity"
 
+// AuthOptRequestID is the reserved options key the manager sets before invoking
+// a flow's Create. Flows read it from opts to correlate the request with their
+// own pending state (e.g. a per-request ephemeral key). Manager-authoritative:
+// any caller-supplied value is overwritten. Core never interprets it beyond
+// injection.
+const AuthOptRequestID = "requestID"
+
 // AuthFlow is implemented by plugins that contribute an out-of-band sign-in
 // flow. Flows are registered via PluginInfo.AuthFlows; core looks them up by
 // type string. All methods receive a core.Context for access to config, DB,
@@ -208,6 +215,28 @@ type AuthFlow interface {
 	// terminal (request completed). The framework only completes a request
 	// when Poll returns one of these.
 	TerminalOutcomes() []string
+}
+
+// AuthFlowCompletionPayloader is an optional interface a flow may implement to
+// deliver the verified state produced at completion. When Poll returns a declared
+// terminal outcome, the manager calls CompletionPayload once and stores the result
+// as the request's AssertedIdentity before finalizing and dispatching. Core never
+// interprets the payload; consumers decode it. Fail closed: an error (or panic)
+// fails the completion instead of producing a half-verified session.
+type AuthFlowCompletionPayloader interface {
+	CompletionPayload(ctx Context, id string) (json.RawMessage, error)
+}
+
+// AuthFlowRequestCleanup is an optional interface a stateful flow may implement
+// to discard per-request state when the framework ends the request without the
+// flow's involvement: persistence failure after Create, expiry, or cancellation.
+// Completion never invokes it: the flow returned the terminal outcome itself and
+// can discard its own state at that point. Without this hook, plugin-side state
+// keyed by the injected requestID would leak on abandoned attempts, because no
+// poll or completion ever runs for those ids again. Cleanup is best effort and
+// bounded: its outcome never changes what the framework returns.
+type AuthFlowRequestCleanup interface {
+	CleanupRequest(ctx Context, id string) error
 }
 
 var (
