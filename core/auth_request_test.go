@@ -60,6 +60,518 @@ func newTestManager(t *testing.T) (*AuthRequestManager, *MemoryAuthRequestStore,
 	return mgr, store, flow
 }
 
+// payloaderFlow wraps a fakeFlow and implements AuthFlowCompletionPayloader so
+// tests can exercise the optional completion-payload path.
+type payloaderFlow struct {
+	*fakeFlow
+	payloadFn func(ctx Context, id string) (json.RawMessage, error)
+}
+
+func (f *payloaderFlow) CompletionPayload(ctx Context, id string) (json.RawMessage, error) {
+	if f.payloadFn != nil {
+		return f.payloadFn(ctx, id)
+	}
+	return nil, nil
+}
+
+func newPayloaderManager(t *testing.T) (*AuthRequestManager, *payloaderFlow) {
+	t.Helper()
+	ResetAuthFlows()
+	t.Cleanup(ResetAuthFlows)
+
+	inner := &fakeFlow{flowType: "pay-flow", terminal: []string{"confirmed"}}
+	pf := &payloaderFlow{fakeFlow: inner}
+	RegisterAuthFlow(inner.flowType, pf)
+
+	store := NewMemoryAuthRequestStore()
+	mgr := NewAuthRequestManager(store, AuthRequestConfig{}, nil)
+	return mgr, pf
+}
+
+// cleanupFlow wraps a fakeFlow and implements AuthFlowRequestCleanup so tests
+// can observe framework-driven pending-state cleanup.
+type cleanupFlow struct {
+	*fakeFlow
+	cleanupFn func(ctx Context, id string) error
+}
+
+func (f *cleanupFlow) CleanupRequest(ctx Context, id string) error {
+	if f.cleanupFn != nil {
+		return f.cleanupFn(ctx, id)
+	}
+	return nil
+}
+
+// failingCreateStore fails Create so tests can exercise the path where the
+// flow already ran but the request was never persisted.
+type failingCreateStore struct {
+	*MemoryAuthRequestStore
+	err error
+}
+
+func (s *failingCreateStore) Create(ctx Context, req AuthRequest) error { return s.err }
+
+func TestAuthRequestCompletionPayloadHangFailsClosed(t *testing.T) {
+	mgr, pf := newPayloaderManager(t)
+	inner := pf.fakeFlow
+	mgr.cfg.PollTimeout = 50 * time.Millisecond
+
+	bad, badToken, err := mgr.Create(nil, "pay-flow", nil)
+	if err != nil {
+		t.Fatalf("create failed: %v", err)
+	}
+	good, _, err := mgr.Create(nil, "pay-flow", nil)
+	if err != nil {
+		t.Fatalf("create failed: %v", err)
+	}
+
+	inner.pollFn = func(ctx Context, id string) (string, error) { return "confirmed", nil }
+	pf.payloadFn = func(ctx Context, id string) (json.RawMessage, error) {
+		if id == bad.ID {
+			select {} // ignore every cancellation; the manager must still bound it
+		}
+		return json.RawMessage(`{"ok":true}`), nil
+	}
+
+	dispatched := map[string]AuthRequest{}
+	mgr.onCompleted = func(ctx Context, r AuthRequest) { dispatched[r.ID] = r }
+
+	// The hung payload must not stall Tick: each tick returns on its own.
+	for i := 0; i < 3; i++ { // PollFailureThreshold default is 3
+		done := make(chan struct{})
+		go func() { mgr.Tick(nil); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("Tick stalled on an unbounded completion payload")
+		}
+	}
+
+	if r, ok := dispatched[good.ID]; !ok || string(r.AssertedIdentity) != `{"ok":true}` {
+		t.Errorf("healthy request did not complete with its payload: %+v", dispatched[good.ID])
+	}
+	if _, ok := dispatched[bad.ID]; ok {
+		t.Error("hung request was dispatched despite an unusable payload")
+	}
+	got, _ := mgr.Get(nil, bad.ID, badToken)
+	if got.Status != AuthRequestStatusExpired {
+		t.Fatalf("hung request status = %q, want expired", got.Status)
+	}
+}
+
+func TestAuthRequestCreateFailureCleansPendingState(t *testing.T) {
+	t.Run("cleanup hook called", func(t *testing.T) {
+		ResetAuthFlows()
+		t.Cleanup(ResetAuthFlows)
+
+		var seenID string
+		inner := &fakeFlow{flowType: "clean-flow", terminal: []string{"confirmed"}}
+		inner.createFn = func(ctx Context, opts map[string]any) (json.RawMessage, time.Time, error) {
+			seenID, _ = opts[AuthOptRequestID].(string)
+			return nil, time.Now().Add(time.Hour), nil
+		}
+		flow := &cleanupFlow{fakeFlow: inner}
+		RegisterAuthFlow(inner.flowType, flow)
+
+		var cleanedID string
+		flow.cleanupFn = func(ctx Context, id string) error {
+			cleanedID = id
+			return nil
+		}
+
+		storeErr := errors.New("disk on fire")
+		mgr := NewAuthRequestManager(&failingCreateStore{MemoryAuthRequestStore: NewMemoryAuthRequestStore(), err: storeErr}, AuthRequestConfig{}, nil)
+
+		if _, _, err := mgr.Create(nil, "clean-flow", nil); !errors.Is(err, storeErr) {
+			t.Fatalf("create error = %v, want the store failure", err)
+		}
+		if cleanedID != seenID || cleanedID == "" {
+			t.Errorf("cleanup called with id %q, want request id %q", cleanedID, seenID)
+		}
+	})
+
+	t.Run("no cleanup hook", func(t *testing.T) {
+		ResetAuthFlows()
+		t.Cleanup(ResetAuthFlows)
+
+		inner := &fakeFlow{flowType: "plain-flow", terminal: []string{"confirmed"}}
+		RegisterAuthFlow(inner.flowType, inner)
+
+		storeErr := errors.New("disk on fire")
+		mgr := NewAuthRequestManager(&failingCreateStore{MemoryAuthRequestStore: NewMemoryAuthRequestStore(), err: storeErr}, AuthRequestConfig{}, nil)
+
+		if _, _, err := mgr.Create(nil, "plain-flow", nil); !errors.Is(err, storeErr) {
+			t.Fatalf("create error = %v, want the store failure", err)
+		}
+	})
+}
+
+func TestAuthRequestCleanupHangDoesNotStallCreate(t *testing.T) {
+	ResetAuthFlows()
+	t.Cleanup(ResetAuthFlows)
+
+	inner := &fakeFlow{flowType: "hang-clean-flow", terminal: []string{"confirmed"}}
+	flow := &cleanupFlow{fakeFlow: inner}
+	RegisterAuthFlow(inner.flowType, flow)
+	flow.cleanupFn = func(ctx Context, id string) error {
+		select {} // ignore cancellation; Create must still bound the cleanup
+	}
+
+	mgr := NewAuthRequestManager(&failingCreateStore{MemoryAuthRequestStore: NewMemoryAuthRequestStore(), err: errors.New("boom")}, AuthRequestConfig{}, nil)
+	mgr.cfg.PollTimeout = 50 * time.Millisecond
+
+	done := make(chan struct{})
+	go func() {
+		_, _, _ = mgr.Create(nil, "hang-clean-flow", nil)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Create stalled on an unbounded pending-state cleanup")
+	}
+}
+
+func TestAuthRequestTerminalTransitionsReleasePendingState(t *testing.T) {
+	t.Run("expired", func(t *testing.T) {
+		ResetAuthFlows()
+		t.Cleanup(ResetAuthFlows)
+
+		inner := &fakeFlow{flowType: "rel-flow", terminal: []string{"confirmed"}}
+		flow := &cleanupFlow{fakeFlow: inner}
+		RegisterAuthFlow(inner.flowType, flow)
+
+		var cleanedID string
+		flow.cleanupFn = func(ctx Context, id string) error {
+			cleanedID = id
+			return nil
+		}
+
+		mgr := NewAuthRequestManager(NewMemoryAuthRequestStore(), AuthRequestConfig{}, nil)
+		req, token, err := mgr.Create(nil, "rel-flow", nil)
+		if err != nil {
+			t.Fatalf("create failed: %v", err)
+		}
+		inner.pollFn = func(ctx Context, id string) (string, error) { return "", errors.New("source down") }
+
+		for i := 0; i < 3; i++ { // PollFailureThreshold default is 3
+			mgr.Tick(nil)
+		}
+		got, _ := mgr.Get(nil, req.ID, token)
+		if got.Status != AuthRequestStatusExpired {
+			t.Fatalf("status = %q, want expired", got.Status)
+		}
+		if cleanedID != req.ID {
+			t.Errorf("cleanup called with id %q, want request id %q", cleanedID, req.ID)
+		}
+	})
+
+	t.Run("cancelled", func(t *testing.T) {
+		ResetAuthFlows()
+		t.Cleanup(ResetAuthFlows)
+
+		inner := &fakeFlow{flowType: "rel-flow", terminal: []string{"confirmed"}}
+		flow := &cleanupFlow{fakeFlow: inner}
+		RegisterAuthFlow(inner.flowType, flow)
+
+		var cleanedID string
+		flow.cleanupFn = func(ctx Context, id string) error {
+			cleanedID = id
+			return nil
+		}
+
+		mgr := NewAuthRequestManager(NewMemoryAuthRequestStore(), AuthRequestConfig{}, nil)
+		req, token, err := mgr.Create(nil, "rel-flow", nil)
+		if err != nil {
+			t.Fatalf("create failed: %v", err)
+		}
+		if err := mgr.Cancel(nil, req.ID, token); err != nil {
+			t.Fatalf("cancel failed: %v", err)
+		}
+		got, _ := mgr.Get(nil, req.ID, token)
+		if got.Status != AuthRequestStatusCancelled {
+			t.Fatalf("status = %q, want cancelled", got.Status)
+		}
+		if cleanedID != req.ID {
+			t.Errorf("cleanup called with id %q, want request id %q", cleanedID, req.ID)
+		}
+	})
+
+	t.Run("expired during a blocking poll", func(t *testing.T) {
+		ResetAuthFlows()
+		t.Cleanup(ResetAuthFlows)
+
+		inner := &fakeFlow{flowType: "rel-flow", terminal: []string{"confirmed"}}
+		flow := &cleanupFlow{fakeFlow: inner}
+		RegisterAuthFlow(inner.flowType, flow)
+
+		var cleanedID string
+		flow.cleanupFn = func(ctx Context, id string) error {
+			cleanedID = id
+			return nil
+		}
+
+		store := NewMemoryAuthRequestStore()
+		mgr := NewAuthRequestManager(store, AuthRequestConfig{}, nil)
+		req, token, err := mgr.Create(nil, "rel-flow", nil)
+		if err != nil {
+			t.Fatalf("create failed: %v", err)
+		}
+
+		// Expiry lands while the terminal poll is in flight, so completion
+		// must fail closed and release pending state.
+		stale, _ := store.Get(nil, req.ID)
+		stale.ExpiresAt = time.Now().Add(100 * time.Millisecond)
+		if err := store.Update(nil, stale); err != nil {
+			t.Fatalf("store update failed: %v", err)
+		}
+		inner.pollFn = func(ctx Context, id string) (string, error) {
+			time.Sleep(300 * time.Millisecond)
+			return "confirmed", nil
+		}
+
+		mgr.Tick(nil)
+
+		got, _ := mgr.Get(nil, req.ID, token)
+		if got.Status != AuthRequestStatusExpired {
+			t.Fatalf("status = %q, want expired", got.Status)
+		}
+		if cleanedID != req.ID {
+			t.Errorf("cleanup called with id %q, want request id %q", cleanedID, req.ID)
+		}
+	})
+}
+
+func TestAuthRequestTerminalCleanupDoesNotHoldManagerLock(t *testing.T) {
+	ResetAuthFlows()
+	t.Cleanup(ResetAuthFlows)
+
+	inner := &fakeFlow{flowType: "lock-flow", terminal: []string{"confirmed"}}
+	flow := &cleanupFlow{fakeFlow: inner}
+	RegisterAuthFlow(inner.flowType, flow)
+	hangStarted := make(chan struct{})
+	flow.cleanupFn = func(ctx Context, id string) error {
+		close(hangStarted)
+		select {} // hang; the manager must still serve other operations
+	}
+
+	mgr := NewAuthRequestManager(NewMemoryAuthRequestStore(), AuthRequestConfig{}, nil)
+	mgr.cfg.PollTimeout = 400 * time.Millisecond
+
+	target, targetToken, err := mgr.Create(nil, "lock-flow", nil)
+	if err != nil {
+		t.Fatalf("create failed: %v", err)
+	}
+	probe, probeToken, err := mgr.Create(nil, "lock-flow", nil)
+	if err != nil {
+		t.Fatalf("create failed: %v", err)
+	}
+
+	cancelDone := make(chan error, 1)
+	go func() { cancelDone <- mgr.Cancel(nil, target.ID, targetToken) }()
+
+	// Wait until the cleanup is demonstrably hanging inside Cancel so the
+	// probe below cannot race ahead of it.
+	select {
+	case <-hangStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Cancel never reached the pending-state cleanup")
+	}
+
+	// While the cleanup hangs, the manager must still serve a concurrent Get:
+	// m.mu cannot be held across a bounded plugin call. The watchdog is well
+	// under PollTimeout, so a lock-holding implementation cannot slip past it.
+	probeDone := make(chan struct{})
+	go func() {
+		_, _ = mgr.Get(nil, probe.ID, probeToken)
+		close(probeDone)
+	}()
+	select {
+	case <-probeDone:
+	case <-time.After(200 * time.Millisecond):
+		t.Fatal("manager lock held across a hung cleanup")
+	}
+
+	select {
+	case err := <-cancelDone:
+		if err != nil {
+			t.Fatalf("cancel failed: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Cancel stalled on a hung cleanup")
+	}
+}
+
+func TestAuthRequestCreateInjectsRequestID(t *testing.T) {
+	mgr, _, flow := newTestManager(t)
+
+	var seenOpts map[string]any
+	flow.createFn = func(ctx Context, opts map[string]any) (json.RawMessage, time.Time, error) {
+		seenOpts = opts
+		return nil, time.Now().Add(time.Hour), nil
+	}
+
+	callerOpts := map[string]any{AuthOptRequestID: "caller-garbage", "username": "alice"}
+	req, _, err := mgr.Create(nil, "test-flow", callerOpts)
+	if err != nil {
+		t.Fatalf("create failed: %v", err)
+	}
+	if got := seenOpts[AuthOptRequestID]; got != req.ID {
+		t.Errorf("flow received requestID %v, want %q", got, req.ID)
+	}
+	if callerOpts[AuthOptRequestID] != "caller-garbage" {
+		t.Error("caller's options map was mutated")
+	}
+
+	// A nil options map still receives the injected id.
+	seenOpts = nil
+	req2, _, err := mgr.Create(nil, "test-flow", nil)
+	if err != nil {
+		t.Fatalf("create with nil opts failed: %v", err)
+	}
+	if seenOpts == nil || seenOpts[AuthOptRequestID] != req2.ID {
+		t.Errorf("flow did not receive requestID for nil opts: %v", seenOpts)
+	}
+}
+
+func TestAuthRequestCompletionWithoutPayloaderKeepsCreateIdentity(t *testing.T) {
+	mgr, _, flow := newTestManager(t)
+
+	flow.createFn = func(ctx Context, opts map[string]any) (json.RawMessage, time.Time, error) {
+		return nil, time.Now().Add(time.Hour), nil
+	}
+	req, token, err := mgr.Create(nil, "test-flow", map[string]any{AuthOptAssertedIdentity: json.RawMessage(`{"sub":"create-time"}`)})
+	if err != nil {
+		t.Fatalf("create failed: %v", err)
+	}
+
+	var dispatched AuthRequest
+	mgr.onCompleted = func(ctx Context, r AuthRequest) { dispatched = r }
+	flow.pollFn = func(ctx Context, id string) (string, error) { return "confirmed", nil }
+
+	mgr.Tick(nil)
+
+	if dispatched.Status != AuthRequestStatusCompleted {
+		t.Fatalf("dispatched status = %q, want completed", dispatched.Status)
+	}
+	if string(dispatched.AssertedIdentity) != `{"sub":"create-time"}` {
+		t.Errorf("dispatched identity = %s, want create-time value intact", dispatched.AssertedIdentity)
+	}
+	got, _ := mgr.Get(nil, req.ID, token)
+	if got.Status != AuthRequestStatusCompleted {
+		t.Errorf("stored status = %q, want completed", got.Status)
+	}
+}
+
+func TestAuthRequestCompletionPayloadLandsInAssertedIdentity(t *testing.T) {
+	mgr, pf := newPayloaderManager(t)
+	inner := pf.fakeFlow
+
+	req, token, err := mgr.Create(nil, "pay-flow", map[string]any{AuthOptAssertedIdentity: json.RawMessage(`{"sub":"create-time"}`)})
+	if err != nil {
+		t.Fatalf("create failed: %v", err)
+	}
+
+	inner.pollFn = func(ctx Context, id string) (string, error) { return "confirmed", nil }
+	pf.payloadFn = func(ctx Context, id string) (json.RawMessage, error) {
+		return json.RawMessage(`{"type":"key","key":"abc"}`), nil
+	}
+
+	var dispatched AuthRequest
+	mgr.onCompleted = func(ctx Context, r AuthRequest) { dispatched = r }
+	mgr.Tick(nil)
+
+	if dispatched.ID != req.ID {
+		t.Fatalf("dispatched wrong request: %+v", dispatched)
+	}
+	if string(dispatched.AssertedIdentity) != `{"type":"key","key":"abc"}` {
+		t.Errorf("dispatched identity = %s, want payload", dispatched.AssertedIdentity)
+	}
+	got, _ := mgr.Get(nil, req.ID, token)
+	if string(got.AssertedIdentity) != `{"type":"key","key":"abc"}` {
+		t.Errorf("stored identity = %s, want payload", got.AssertedIdentity)
+	}
+}
+
+func TestAuthRequestCompletionPayloadEmptyKeepsCreateIdentity(t *testing.T) {
+	mgr, pf := newPayloaderManager(t)
+	inner := pf.fakeFlow
+
+	req, token, err := mgr.Create(nil, "pay-flow", map[string]any{AuthOptAssertedIdentity: json.RawMessage(`{"sub":"create-time"}`)})
+	if err != nil {
+		t.Fatalf("create failed: %v", err)
+	}
+
+	var dispatched AuthRequest
+	mgr.onCompleted = func(ctx Context, r AuthRequest) { dispatched = r }
+	inner.pollFn = func(ctx Context, id string) (string, error) { return "confirmed", nil }
+	pf.payloadFn = func(ctx Context, id string) (json.RawMessage, error) { return nil, nil }
+
+	mgr.Tick(nil)
+
+	if dispatched.Status != AuthRequestStatusCompleted {
+		t.Fatalf("dispatched status = %q, want completed", dispatched.Status)
+	}
+	if string(dispatched.AssertedIdentity) != `{"sub":"create-time"}` {
+		t.Errorf("dispatched identity = %s, want create-time value intact", dispatched.AssertedIdentity)
+	}
+	got, _ := mgr.Get(nil, req.ID, token)
+	if string(got.AssertedIdentity) != `{"sub":"create-time"}` {
+		t.Errorf("stored identity = %s, want create-time value intact", got.AssertedIdentity)
+	}
+}
+
+func TestAuthRequestCompletionPayloadFailureFailsClosed(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fn   func(ctx Context, id string) (json.RawMessage, error)
+	}{
+		{
+			name: "error",
+			fn: func(ctx Context, id string) (json.RawMessage, error) {
+				return nil, errors.New("payload source unreachable")
+			},
+		},
+		{
+			name: "panic",
+			fn:   func(ctx Context, id string) (json.RawMessage, error) { panic("payload exploded") },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr, pf := newPayloaderManager(t)
+			inner := pf.fakeFlow
+
+			req, token, err := mgr.Create(nil, "pay-flow", nil)
+			if err != nil {
+				t.Fatalf("create failed: %v", err)
+			}
+
+			var dispatched int
+			mgr.onCompleted = func(ctx Context, r AuthRequest) { dispatched++ }
+			inner.pollFn = func(ctx Context, id string) (string, error) { return "confirmed", nil }
+			pf.payloadFn = tc.fn
+
+			// The first terminal poll must not complete: the payload is unusable.
+			mgr.Tick(nil)
+			got, _ := mgr.Get(nil, req.ID, token)
+			if got.Status == AuthRequestStatusCompleted {
+				t.Error("request completed despite unusable completion payload")
+			}
+
+			for i := 0; i < 3; i++ { // PollFailureThreshold default is 3
+				mgr.Tick(nil)
+			}
+			got, _ = mgr.Get(nil, req.ID, token)
+			if got.Status != AuthRequestStatusExpired {
+				t.Fatalf("status = %q, want expired after repeated payload failures", got.Status)
+			}
+			if dispatched != 0 {
+				t.Errorf("dispatched %d times, want zero", dispatched)
+			}
+		})
+	}
+}
+
 func TestAuthRequestCreate(t *testing.T) {
 	mgr, _, _ := newTestManager(t)
 

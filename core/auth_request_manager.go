@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/json"
 	"fmt"
 	"runtime/debug"
 	"sync"
@@ -92,7 +93,16 @@ func (m *AuthRequestManager) Create(ctx Context, flowType string, opts map[strin
 		return AuthRequest{}, "", err
 	}
 
-	presentation, expiresAt, err := flow.Create(ctx, opts)
+	// Flows correlate their pending state by the framework-generated request
+	// id, so it is injected on a copy of the options: the caller's map is
+	// never mutated and any caller-supplied value is overwritten.
+	flowOpts := make(map[string]any, len(opts)+1)
+	for k, v := range opts {
+		flowOpts[k] = v
+	}
+	flowOpts[AuthOptRequestID] = id
+
+	presentation, expiresAt, err := flow.Create(ctx, flowOpts)
 	if err != nil {
 		return AuthRequest{}, "", fmt.Errorf("auth flow %q create: %w", flowType, err)
 	}
@@ -110,6 +120,10 @@ func (m *AuthRequestManager) Create(ctx Context, flowType string, opts map[strin
 		Presentation:     presentation,
 	}
 	if err := m.store.Create(ctx, req); err != nil {
+		// The flow already ran and may hold state keyed by the injected id;
+		// nothing will ever poll or expire this request, so give the flow a
+		// chance to discard it. Best effort: the store error is what matters.
+		m.cleanupPendingRequest(ctx, flowType, id)
 		return AuthRequest{}, "", err
 	}
 
@@ -149,20 +163,28 @@ func (m *AuthRequestManager) Cancel(ctx Context, id string, capabilityToken stri
 	}
 
 	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	req, ok := m.store.Get(ctx, id)
 	if !ok {
+		m.mu.Unlock()
 		return ErrAuthRequestNotFound
 	}
 	if req.Status == AuthRequestStatusCancelled {
+		m.mu.Unlock()
 		return nil // idempotent
 	}
 	if !canAuthRequestTransition(req.Status, AuthRequestStatusCancelled) {
+		m.mu.Unlock()
 		return fmt.Errorf("%w: status %q", ErrAuthRequestFinalized, req.Status)
 	}
-
-	return m.finalizeLocked(ctx, &req, AuthRequestStatusCancelled)
+	flowType := req.Type
+	err := m.finalizeLocked(ctx, &req, AuthRequestStatusCancelled)
+	m.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	// Cancelled without the flow's involvement: same release path as expiry.
+	m.cleanupPendingRequest(ctx, flowType, id)
+	return nil
 }
 
 // MarkAwaitingConfirmation moves a pending request to the optional
@@ -225,16 +247,26 @@ func (m *AuthRequestManager) Tick(ctx Context) {
 			m.recordPollFailure(ctx, req.ID, err)
 			continue
 		}
-		m.resetFailures(req.ID)
 
 		if outcome == "" {
+			// Poll reached the source and nothing is terminal yet: prior
+			// failures do not count toward expiry.
+			m.resetFailures(req.ID)
 			continue // still pending
 		}
 		if m.isTerminalOutcome(flow, outcome) {
-			m.complete(ctx, req.ID, outcome)
+			// Verified state is fetched before completing so a flow that cannot
+			// produce it fails closed like an unreachable completion source.
+			payload, err := completionPayloadOf(ctx, flow, req.ID, m.cfg.PollTimeout)
+			if err != nil {
+				m.recordPollFailure(ctx, req.ID, err)
+				continue
+			}
+			m.complete(ctx, req.ID, outcome, payload)
 			continue
 		}
 		// Unknown outcome: means "still pending", never an error.
+		m.resetFailures(req.ID)
 		m.logDebug(ctx, "auth request: unknown outcome treated as pending",
 			map[string]any{"id": req.ID, "type": req.Type})
 	}
@@ -242,60 +274,69 @@ func (m *AuthRequestManager) Tick(ctx Context) {
 
 // pollWithTimeout bounds a single plugin call so one hung flow cannot stall
 // the loop indefinitely; a timeout is reported as an unreachable completion
-// source and feeds the fail-closed failure path. The worker goroutine sends
-// into a buffered channel, so it never blocks even if the plugin returns long
-// after the deadline.
+// source and feeds the fail-closed failure path.
 func (m *AuthRequestManager) pollWithTimeout(ctx Context, flow AuthFlow, id string) (string, error) {
-	// The derived standard context carries the deadline through the
-	// core.Context interface so a cooperative plugin aborts its own work
-	// instead of leaking the worker goroutine until it returns on its own.
-	// A nil context passes through unchanged: callers that never built one
-	// get timer-only bounding, as before.
-	pollCtx := ctx
+	return callFlowBounded(ctx, m.cfg.PollTimeout, "poll", id, func(c Context) (string, error) {
+		return flow.Poll(c, id)
+	})
+}
+
+// callFlowBounded runs plugin code under a deadline and recovers panics, so a
+// hung or exploding implementation neither stalls the caller nor takes down
+// the process. The derived standard context carries the deadline through the
+// core.Context interface when the caller built one, letting a cooperative
+// plugin abort its own work instead of leaking the worker goroutine until it
+// returns on its own. A nil context passes through unchanged with timer-only
+// bounding. The worker sends into a buffered channel, so it never blocks even
+// if the plugin returns long after the deadline. Timeout is reported from a
+// single source rather than racing two timers.
+func callFlowBounded[T any](ctx Context, timeout time.Duration, what string, id string, call func(ctx Context) (T, error)) (T, error) {
+	var zero T
+	callCtx := ctx
 	var stdCtx context.Context
 	if ctx != nil {
 		var cancel context.CancelFunc
-		stdCtx, cancel = context.WithTimeout(ctx.GetContext(), m.cfg.PollTimeout)
+		stdCtx, cancel = context.WithTimeout(ctx.GetContext(), timeout)
 		defer cancel()
-		pollCtx = timedContext{Context: ctx, std: stdCtx}
+		callCtx = timedContext{Context: ctx, std: stdCtx}
 	}
 
 	type result struct {
-		outcome string
-		err     error
+		val T
+		err error
 	}
 	ch := make(chan result, 1)
 	go func() {
-		// A panicking plugin fails this poll like an unreachable source
+		// A panicking plugin fails this call like an unreachable source
 		// instead of taking down the process from an unrecovered worker.
 		defer func() {
 			if r := recover(); r != nil {
-				ch <- result{err: fmt.Errorf("auth flow panicked during poll of request %q: %v\n%s", id, r, debug.Stack())}
+				ch <- result{zero, fmt.Errorf("auth flow panicked during %s of request %q: %v\n%s", what, id, r, debug.Stack())}
 			}
 		}()
-		outcome, err := flow.Poll(pollCtx, id)
-		ch <- result{outcome: outcome, err: err}
+		val, err := call(callCtx)
+		ch <- result{val, err}
 	}()
 
 	if stdCtx != nil {
 		// The derived context is the single deadline source: plugin and
-		// manager observe the same cancellation event, so a timed-out poll
+		// manager observe the same cancellation event, so a timed-out call
 		// reports DeadlineExceeded rather than racing two timers.
 		select {
 		case r := <-ch:
-			return r.outcome, r.err
+			return r.val, r.err
 		case <-stdCtx.Done():
-			return "", fmt.Errorf("poll of request %q timed out after %s", id, m.cfg.PollTimeout)
+			return zero, fmt.Errorf("%s of request %q timed out after %s", what, id, timeout)
 		}
 	}
 
-	timer := time.NewTimer(m.cfg.PollTimeout)
+	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
 	case r := <-ch:
-		return r.outcome, r.err
+		return r.val, r.err
 	case <-timer.C:
-		return "", fmt.Errorf("poll of request %q timed out after %s", id, m.cfg.PollTimeout)
+		return zero, fmt.Errorf("%s of request %q timed out after %s", what, id, timeout)
 	}
 }
 
@@ -393,7 +434,7 @@ func (m *AuthRequestManager) Stop() {
 
 // complete transitions an active request to completed and dispatches exactly
 // once. Concurrent or repeated ticks never re-dispatch.
-func (m *AuthRequestManager) complete(ctx Context, id string, outcome string) {
+func (m *AuthRequestManager) complete(ctx Context, id string, outcome string, payload json.RawMessage) {
 	m.mu.Lock()
 	if m.dispatched[id] {
 		m.mu.Unlock()
@@ -408,17 +449,23 @@ func (m *AuthRequestManager) complete(ctx Context, id string, outcome string) {
 	// Poll can block past the request's expiry; fail closed by expiring
 	// instead of completing once wall clock has passed ExpiresAt.
 	if !time.Now().Before(req.ExpiresAt) {
+		flowType := req.Type
 		err := m.finalizeLocked(ctx, &req, AuthRequestStatusExpired)
 		m.mu.Unlock()
 		if err != nil {
 			m.logWarn(ctx, "auth request: expire store update failed", err)
+			return
 		}
+		m.cleanupPendingRequest(ctx, flowType, id)
 		return
 	}
 
 	now := time.Now()
 	req.Outcome = outcome
 	req.CompletedAt = &now
+	if len(payload) > 0 {
+		req.AssertedIdentity = payload
+	}
 	if err := m.finalizeLocked(ctx, &req, AuthRequestStatusCompleted); err != nil {
 		m.logWarn(ctx, "auth request: complete store update failed", err)
 		m.mu.Unlock()
@@ -443,6 +490,42 @@ func (m *AuthRequestManager) complete(ctx Context, id string, outcome string) {
 	}
 }
 
+// completionPayloadOf asks an AuthFlowCompletionPayloader flow for the verified
+// state to attach at completion, bounded like every other plugin call so a hung
+// implementation cannot stall the poll loop. Flows without the interface get nil
+// and no error. A panicking implementation fails the completion like a poll
+// error instead of taking down the goroutine running Tick.
+func completionPayloadOf(ctx Context, flow AuthFlow, id string, timeout time.Duration) (json.RawMessage, error) {
+	payloader, ok := flow.(AuthFlowCompletionPayloader)
+	if !ok {
+		return nil, nil
+	}
+	return callFlowBounded(ctx, timeout, "completion payload", id, func(c Context) (json.RawMessage, error) {
+		return payloader.CompletionPayload(c, id)
+	})
+}
+
+// cleanupPendingRequest best-effort discards plugin-side state for a request the
+// framework ended without the flow's involvement (persist failure, expiry, or
+// cancellation). It is bounded like every other plugin call so a hung
+// implementation cannot stall the manager, callers invoke it outside m.mu, and
+// its outcome only reaches the log: it never changes what the framework returns.
+func (m *AuthRequestManager) cleanupPendingRequest(ctx Context, flowType string, id string) {
+	flow, ok := GetAuthFlow(flowType)
+	if !ok {
+		return
+	}
+	cleaner, ok := flow.(AuthFlowRequestCleanup)
+	if !ok {
+		return
+	}
+	if _, err := callFlowBounded(ctx, m.cfg.PollTimeout, "request cleanup", id, func(c Context) (struct{}, error) {
+		return struct{}{}, cleaner.CleanupRequest(c, id)
+	}); err != nil {
+		m.logWarn(ctx, "auth request: pending state cleanup failed", err)
+	}
+}
+
 // expire marks an active request expired. No completion dispatch happens: an
 // expired request is unverified state and must never yield a session.
 func (m *AuthRequestManager) expire(ctx Context, id string) {
@@ -452,11 +535,17 @@ func (m *AuthRequestManager) expire(ctx Context, id string) {
 		m.mu.Unlock()
 		return
 	}
+	flowType := req.Type
 	err := m.finalizeLocked(ctx, &req, AuthRequestStatusExpired)
 	m.mu.Unlock()
 	if err != nil {
 		m.logWarn(ctx, "auth request: expire store update failed", err)
+		return
 	}
+	// Expiry ends the request without the flow's involvement: give it the
+	// chance to discard state keyed by the id. Bounded and deliberately
+	// outside m.mu so a hung cleanup cannot stall the manager.
+	m.cleanupPendingRequest(ctx, flowType, id)
 }
 
 // finalizeLocked writes req's terminal status to the store and moves its
