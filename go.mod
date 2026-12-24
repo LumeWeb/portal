@@ -3,7 +3,7 @@ module go.lumeweb.com/portal // v0.5.0
 go 1.26.0
 
 require (
-	github.com/AfterShip/email-verifier v1.4.2-0.20260826093851-d8462fdd79d9
+	github.com/AfterShip/email-verifier v1.6.0
 	github.com/DATA-DOG/go-sqlmock v1.5.2
 	github.com/Oudwins/zog v0.22.2
 	github.com/adjust/rmq/v5 v5.2.0
@@ -192,7 +192,7 @@ require (
 	github.com/golang/protobuf v1.5.4 // indirect
 	github.com/gookit/color v1.6.0 // indirect
 	github.com/hashicorp/go-version v1.9.0 // indirect
-	github.com/hbollon/go-edlib v1.7.0 // indirect
+	github.com/hbollon/go-edlib v1.9.0 // indirect
 	github.com/hyperledger-firefly/common v1.6.2 // indirect
 	github.com/jinzhu/inflection v1.0.0 // indirect
 	github.com/jinzhu/now v1.1.5 // indirect
