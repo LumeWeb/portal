@@ -78,7 +78,7 @@ type SDK interface {
 	// CreateSpace creates a shared space owned by the connected account and
 	// returns its key material: the ed25519 public key that identifies the
 	// space on the network, and the 32-byte seed that opens it (the whole
-	// credential — callers persist both; see models.SpaceRegistry).
+	// credential — callers persist both; see models.RenterSpace).
 	CreateSpace(ctx context.Context, name string, metadata []byte) (publicKey [32]byte, seed [32]byte, err error)
 	// SharedSpace returns a handle bound to the space identified by its 32-byte
 	// key seed. The fork's SharedSpace handle lifetime stays inside the

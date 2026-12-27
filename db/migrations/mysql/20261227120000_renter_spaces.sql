@@ -1,6 +1,6 @@
 -- +goose Up
 
-CREATE TABLE `space_registry`
+CREATE TABLE `renter_spaces`
 (
     `id`                bigint unsigned NOT NULL AUTO_INCREMENT,
     `created_at`        datetime(3) DEFAULT NULL,
@@ -10,11 +10,10 @@ CREATE TABLE `space_registry`
     `protocol`          varchar(50) NOT NULL,
     `space_public_key`  varchar(64) NOT NULL,
     `space_key_seed`    varchar(64) NOT NULL,
-    `status`            varchar(20) NOT NULL DEFAULT 'active',
     PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_space_registry_user_protocol` (`user_id`, `protocol`),
-    KEY `idx_space_registry_deleted_at` (`deleted_at`)
+    UNIQUE KEY `uk_renter_spaces_user_protocol` (`user_id`, `protocol`),
+    KEY `idx_renter_spaces_deleted_at` (`deleted_at`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci;
 
 -- +goose Down
-DROP TABLE `space_registry`;
+DROP TABLE `renter_spaces`;

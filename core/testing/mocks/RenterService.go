@@ -1116,23 +1116,23 @@ func (_c *MockRenterService_UploadObjectMultipart_Call) RunAndReturn(run func(ct
 }
 
 // EnsureSpace provides a mock function for the type MockRenterService
-func (_mock *MockRenterService) EnsureSpace(ctx context.Context, userID uint, protocol string) (*models.SpaceRegistry, error) {
+func (_mock *MockRenterService) EnsureSpace(ctx context.Context, userID uint, protocol string) (*models.RenterSpace, error) {
 	ret := _mock.Called(ctx, userID, protocol)
 
 	if len(ret) == 0 {
 		panic("no return value specified for EnsureSpace")
 	}
 
-	var r0 *models.SpaceRegistry
+	var r0 *models.RenterSpace
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, uint, string) (*models.SpaceRegistry, error)); ok {
+	if returnFunc, ok := ret.Get(0).(func(context.Context, uint, string) (*models.RenterSpace, error)); ok {
 		return returnFunc(ctx, userID, protocol)
 	}
-	if returnFunc, ok := ret.Get(0).(func(context.Context, uint, string) *models.SpaceRegistry); ok {
+	if returnFunc, ok := ret.Get(0).(func(context.Context, uint, string) *models.RenterSpace); ok {
 		r0 = returnFunc(ctx, userID, protocol)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(*models.SpaceRegistry)
+			r0 = ret.Get(0).(*models.RenterSpace)
 		}
 	}
 	if returnFunc, ok := ret.Get(1).(func(context.Context, uint, string) error); ok {
@@ -1179,12 +1179,12 @@ func (_c *MockRenterService_EnsureSpace_Call) Run(run func(ctx context.Context, 
 	return _c
 }
 
-func (_c *MockRenterService_EnsureSpace_Call) Return(spaceRegistry *models.SpaceRegistry, err error) *MockRenterService_EnsureSpace_Call {
+func (_c *MockRenterService_EnsureSpace_Call) Return(spaceRegistry *models.RenterSpace, err error) *MockRenterService_EnsureSpace_Call {
 	_c.Call.Return(spaceRegistry, err)
 	return _c
 }
 
-func (_c *MockRenterService_EnsureSpace_Call) RunAndReturn(run func(ctx context.Context, userID uint, protocol string) (*models.SpaceRegistry, error)) *MockRenterService_EnsureSpace_Call {
+func (_c *MockRenterService_EnsureSpace_Call) RunAndReturn(run func(ctx context.Context, userID uint, protocol string) (*models.RenterSpace, error)) *MockRenterService_EnsureSpace_Call {
 	_c.Call.Return(run)
 	return _c
 }

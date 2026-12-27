@@ -324,7 +324,7 @@ const spaceMetadataVersion = 1
 // EnsureSpace returns the user's shared space for protocol, provisioning it on the
 // indexer when absent. UNIQUE(user_id, protocol) settles races: the loser re-fetches
 // the winner's row. Identity lives in this row and the key; the indexer sees a label.
-func (r *RenterService) EnsureSpace(ctx context.Context, userID uint, protocol string) (*models.SpaceRegistry, error) {
+func (r *RenterService) EnsureSpace(ctx context.Context, userID uint, protocol string) (*models.RenterSpace, error) {
 	ctx, span := core.TraceMethod(ctx, "RenterService.EnsureSpace")
 	defer span.End()
 	span.SetAttributes(
@@ -335,7 +335,7 @@ func (r *RenterService) EnsureSpace(ctx context.Context, userID uint, protocol s
 		return nil, err
 	}
 
-	var existing models.SpaceRegistry
+	var existing models.RenterSpace
 	err := db.RetryableComponentLock(r, func(db *gorm.DB) *gorm.DB {
 		return db.WithContext(ctx).Where("user_id = ? AND protocol = ?", userID, protocol).First(&existing)
 	})
@@ -356,12 +356,11 @@ func (r *RenterService) EnsureSpace(ctx context.Context, userID uint, protocol s
 		return nil, fmt.Errorf("failed to create space on indexer: %w", err)
 	}
 
-	row := models.SpaceRegistry{
+	row := models.RenterSpace{
 		UserID:         userID,
 		Protocol:       protocol,
 		SpacePublicKey: hex.EncodeToString(publicKey[:]),
 		SpaceKeySeed:   hex.EncodeToString(seed[:]),
-		Status:         models.SpaceRegistryStatusActive,
 	}
 	err = db.RetryableComponentLock(r, func(db *gorm.DB) *gorm.DB {
 		return db.WithContext(ctx).Create(&row)
@@ -375,7 +374,7 @@ func (r *RenterService) EnsureSpace(ctx context.Context, userID uint, protocol s
 				zap.Int64("userID", int64(userID)),
 				zap.String("protocol", protocol),
 			)
-			var winner models.SpaceRegistry
+			var winner models.RenterSpace
 			if refetchErr := db.RetryableComponentLock(r, func(db *gorm.DB) *gorm.DB {
 				return db.WithContext(ctx).Where("user_id = ? AND protocol = ?", userID, protocol).First(&winner)
 			}); refetchErr != nil {
@@ -394,9 +393,9 @@ func (r *RenterService) EnsureSpace(ctx context.Context, userID uint, protocol s
 	return &row, nil
 }
 
-// decodeSpaceSeed hex-decodes a SpaceRegistry key seed into the 32 bytes the
-// fork's SpaceKey takes.
-func decodeSpaceSeed(space *models.SpaceRegistry) ([32]byte, error) {
+// decodeSpaceSeed hex-decodes a RenterSpace key seed into the 32 bytes
+// the fork's SpaceKey takes.
+func decodeSpaceSeed(space *models.RenterSpace) ([32]byte, error) {
 	var seed [32]byte
 	raw, err := hex.DecodeString(space.SpaceKeySeed)
 	if err != nil {

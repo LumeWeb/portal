@@ -55,14 +55,13 @@ func TestEnsureSpace_Idempotent_MockedSDK(t *testing.T) {
 
 		// Exactly one CreateSpace call and one row.
 		assert.Equal(tb, 1, mockSDK.CreateSpaceCalls, "second EnsureSpace must not re-create the space")
-		var rows []models.SpaceRegistry
+		var rows []models.RenterSpace
 		require.NoError(tb, ctx.DB().Where("user_id = ?", 42).Find(&rows).Error)
 		require.Len(tb, rows, 1)
 
 		assert.Equal(tb, first.ID, second.ID)
 		assert.Equal(tb, uint(42), first.UserID)
 		assert.Equal(tb, "sia", first.Protocol)
-		assert.Equal(tb, models.SpaceRegistryStatusActive, first.Status)
 		assert.Equal(tb, hex.EncodeToString(testSpacePublicKey[:]), first.SpacePublicKey)
 		assert.Equal(tb, hex.EncodeToString(testSpaceSeed[:]), first.SpaceKeySeed)
 
@@ -78,7 +77,7 @@ func TestEnsureSpace_Idempotent_MockedSDK(t *testing.T) {
 		assert.Equal(tb, 2, mockSDK.CreateSpaceCalls)
 		assert.NotEqual(tb, first.ID, other.ID)
 		var count int64
-		require.NoError(tb, ctx.DB().Model(&models.SpaceRegistry{}).Where("user_id = ?", 42).Count(&count).Error)
+		require.NoError(tb, ctx.DB().Model(&models.RenterSpace{}).Where("user_id = ?", 42).Count(&count).Error)
 		assert.EqualValues(tb, 2, count)
 	}, opt)
 }
@@ -103,12 +102,11 @@ func TestEnsureSpace_DuplicateInsertRace_RefetchesWinner(t *testing.T) {
 	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
 		mockSDK.CreateSpaceHook = func(name string, _ []byte) {
 			// Simulate the concurrent winner inserting its row first.
-			winner := models.SpaceRegistry{
+			winner := models.RenterSpace{
 				UserID:         42,
 				Protocol:       "sia",
 				SpacePublicKey: hex.EncodeToString(testSpacePublicKey[:]),
 				SpaceKeySeed:   hex.EncodeToString(winnerSeed[:]),
-				Status:         models.SpaceRegistryStatusActive,
 			}
 			require.NoError(tb, ctx.DB().Create(&winner).Error)
 		}
@@ -118,7 +116,7 @@ func TestEnsureSpace_DuplicateInsertRace_RefetchesWinner(t *testing.T) {
 		require.NotNil(tb, got)
 
 		assert.Equal(tb, 1, mockSDK.CreateSpaceCalls)
-		var rows []models.SpaceRegistry
+		var rows []models.RenterSpace
 		require.NoError(tb, ctx.DB().Where("user_id = ?", 42).Find(&rows).Error)
 		require.Len(tb, rows, 1, "unique (user_id, protocol) must settle on exactly one row")
 		assert.Equal(tb, hex.EncodeToString(winnerSeed[:]), got.SpaceKeySeed,
@@ -230,7 +228,7 @@ func TestUploadObjectMultipart_SpaceDestination_LargeDirect(t *testing.T) {
 }
 
 // spaceUploadParams builds MultipartUploadParams with the space destination set.
-func spaceUploadParams(space *models.SpaceRegistry, bucket, fileName string, size uint64, data []byte) *core.MultipartUploadParams {
+func spaceUploadParams(space *models.RenterSpace, bucket, fileName string, size uint64, data []byte) *core.MultipartUploadParams {
 	return &core.MultipartUploadParams{
 		ReaderFactory: func(start, end uint) (io.ReadCloser, error) {
 			if start > uint(len(data)) {

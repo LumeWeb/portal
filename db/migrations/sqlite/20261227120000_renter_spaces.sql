@@ -1,6 +1,6 @@
 -- +goose Up
 
-CREATE TABLE `space_registry`
+CREATE TABLE `renter_spaces`
 (
     `id`                integer PRIMARY KEY AUTOINCREMENT,
     `created_at`        datetime,
@@ -10,11 +10,10 @@ CREATE TABLE `space_registry`
     `protocol`          text NOT NULL,
     `space_public_key`  text NOT NULL,
     `space_key_seed`    text NOT NULL,
-    `status`            text NOT NULL DEFAULT 'active',
-    CONSTRAINT `uk_space_registry_user_protocol` UNIQUE (`user_id`, `protocol`)
+    CONSTRAINT `uk_renter_spaces_user_protocol` UNIQUE (`user_id`, `protocol`)
 );
 
-CREATE INDEX `idx_space_registry_deleted_at` ON `space_registry` (`deleted_at`);
+CREATE INDEX `idx_renter_spaces_deleted_at` ON `renter_spaces` (`deleted_at`);
 
 -- +goose Down
-DROP TABLE `space_registry`;
+DROP TABLE `renter_spaces`;
