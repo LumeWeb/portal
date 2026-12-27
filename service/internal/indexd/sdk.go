@@ -32,6 +32,30 @@ type PackedUploader interface {
 	Close() error
 }
 
+// SpaceHandle abstracts the fork's SharedSpace subset portal needs for space
+// destinations. Handle lifetime stays inside SDKAdapter: callers never hold a
+// fork handle, and closing one does not interrupt transfers already started.
+type SpaceHandle interface {
+	// UploadPacked starts a packed upload into the space. The returned
+	// handle behaves like the account-level PackedUploader; objects produced
+	// still need PinObject before lookup by ID can find them.
+	UploadPacked(ctx context.Context, opts ...sdk.UploadOption) (PackedUploader, error)
+	// PinObject registers obj with the space's indexer record. The fork's
+	// bindings seal the object's data key under the space key.
+	PinObject(ctx context.Context, obj *sdk.Object) error
+	// Download streams one of the space's objects, paid by the calling
+	// member's account.
+	Download(ctx context.Context, obj *sdk.Object, opts ...sdk.DownloadOption) (io.ReadCloser, error)
+	// Object fetches and decrypts one of the space's objects by its ID.
+	Object(ctx context.Context, id types.Hash256) (*sdk.Object, error)
+	// DeleteObject removes one of the space's objects. Requires delete
+	// permission; slabs survive until pruned.
+	DeleteObject(ctx context.Context, id types.Hash256) error
+	// ObjectEvents lists changes to the space's objects in order, oldest
+	// first, paged by cursor. It is a diagnostic feed, not a reconciliation source.
+	ObjectEvents(ctx context.Context, after sdk.EventCursor, limit int) ([]sdk.ObjectEvent, error)
+}
+
 // SDK is the subset of the siastorage SDK that the indexd renter service uses.
 // Defined as an interface so the service can be tested with a mock.
 type SDK interface {
@@ -51,6 +75,15 @@ type SDK interface {
 	// indexer, starting from the given cursor. Used by the sealed-data
 	// refresh loop to keep local sealed objects in sync with the indexer.
 	ObjectEvents(ctx context.Context, cursor sdk.EventCursor, limit int) ([]sdk.ObjectEvent, error)
+	// CreateSpace creates a shared space owned by the connected account and
+	// returns its key material: the ed25519 public key that identifies the
+	// space on the network, and the 32-byte seed that opens it (the whole
+	// credential — callers persist both; see models.SpaceRegistry).
+	CreateSpace(ctx context.Context, name string, metadata []byte) (publicKey [32]byte, seed [32]byte, err error)
+	// SharedSpace returns a handle bound to the space identified by its 32-byte
+	// key seed. The fork's SharedSpace handle lifetime stays inside the
+	// adapter; callers only ever hold a SpaceHandle.
+	SharedSpace(ctx context.Context, seed [32]byte) (SpaceHandle, error)
 }
 
 // sdkPackedUpload adapts *sdk.PackedUpload to PackedUploader. The fork's Add
@@ -195,4 +228,127 @@ func (t *tracedReadCloser) Close() error {
 
 func (a *SDKAdapter) ObjectEvents(ctx context.Context, cursor sdk.EventCursor, limit int) ([]sdk.ObjectEvent, error) {
 	return a.Inner.ObjectEvents(ctx, cursor, limit)
+}
+
+// CreateSpace delegates to the fork's SDK.CreateSpace and unpacks the key
+// material: Space.Key carries the seed (the whole credential), and its public
+// key is derived from it via the fork's SpaceKey.PublicKey.
+func (a *SDKAdapter) CreateSpace(ctx context.Context, name string, metadata []byte) ([32]byte, [32]byte, error) {
+	ctx, span := core.TraceMethod(ctx, "indexd.SDKAdapter.CreateSpace")
+	defer span.End()
+	span.SetAttributes(attribute.String("indexd.spaceName", name))
+
+	space, err := a.Inner.CreateSpace(ctx, sdk.SpaceOptions{Name: name, Metadata: metadata})
+	if err != nil {
+		return [32]byte{}, [32]byte{}, err
+	}
+	seed := space.Key.Seed()
+	// types.PublicKey is [32]byte underneath; the conversion is free.
+	publicKey := [32]byte(space.Key.PublicKey())
+	return publicKey, seed, nil
+}
+
+// SharedSpace binds a SpaceHandle to the given seed. Fork opening is local and
+// cannot fail except on a closed SDK, so this returns without I/O.
+func (a *SDKAdapter) SharedSpace(_ context.Context, seed [32]byte) (SpaceHandle, error) {
+	return &sdkSpaceHandle{inner: a.Inner, seed: seed}, nil
+}
+
+// sdkSpaceHandle implements SpaceHandle over the fork's SDK. Fork SharedSpace
+// handles are cheap to open (local, no network) and transfers started from them
+// outlive Close, so every operation opens one and defers its Close.
+type sdkSpaceHandle struct {
+	inner *sdk.SDK
+	seed  [32]byte
+}
+
+func (h *sdkSpaceHandle) open() (*sdk.SharedSpace, error) {
+	return h.inner.SharedSpace(sdk.NewSpaceKey(h.seed))
+}
+
+func (h *sdkSpaceHandle) UploadPacked(ctx context.Context, opts ...sdk.UploadOption) (PackedUploader, error) {
+	ctx, span := core.TraceMethod(ctx, "indexd.sdkSpaceHandle.UploadPacked")
+	defer span.End()
+	space, err := h.open()
+	if err != nil {
+		return nil, err
+	}
+	// The packed upload keeps its own cancellation (bound to ctx) and survives
+	// the space handle's Close, so closing here is safe.
+	defer space.Close()
+	pu, err := space.UploadPacked(ctx, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return &sdkPackedUpload{inner: pu}, nil
+}
+
+func (h *sdkSpaceHandle) PinObject(ctx context.Context, obj *sdk.Object) error {
+	ctx, span := core.TraceMethod(ctx, "indexd.sdkSpaceHandle.PinObject")
+	defer span.End()
+	span.SetAttributes(attribute.String("indexd.siaObjectID", obj.ID().String()))
+	space, err := h.open()
+	if err != nil {
+		return err
+	}
+	defer space.Close()
+	return space.PinObject(ctx, obj)
+}
+
+func (h *sdkSpaceHandle) Download(ctx context.Context, obj *sdk.Object, opts ...sdk.DownloadOption) (io.ReadCloser, error) {
+	ctx, span := core.TraceMethod(ctx, "indexd.sdkSpaceHandle.Download")
+	defer span.End()
+	span.SetAttributes(
+		attribute.String("indexd.siaObjectID", obj.ID().String()),
+		attribute.Int("indexd.downloadOpts", len(opts)),
+	)
+	space, err := h.open()
+	if err != nil {
+		return nil, err
+	}
+	// A download started from the space keeps working after Close, as with
+	// SDK.Download.
+	defer space.Close()
+	rc, err := space.Download(ctx, obj, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return &tracedReadCloser{
+		inner: rc,
+		ctx:   ctx,
+		objID: obj.ID().String(),
+	}, nil
+}
+
+func (h *sdkSpaceHandle) Object(ctx context.Context, id types.Hash256) (*sdk.Object, error) {
+	ctx, span := core.TraceMethod(ctx, "indexd.sdkSpaceHandle.Object")
+	defer span.End()
+	span.SetAttributes(attribute.String("indexd.siaObjectID", id.String()))
+	space, err := h.open()
+	if err != nil {
+		return nil, err
+	}
+	defer space.Close()
+	return space.Object(ctx, id)
+}
+
+func (h *sdkSpaceHandle) DeleteObject(ctx context.Context, id types.Hash256) error {
+	ctx, span := core.TraceMethod(ctx, "indexd.sdkSpaceHandle.DeleteObject")
+	defer span.End()
+	span.SetAttributes(attribute.String("indexd.siaObjectID", id.String()))
+	space, err := h.open()
+	if err != nil {
+		return err
+	}
+	defer space.Close()
+	return space.DeleteObject(ctx, id)
+}
+
+func (h *sdkSpaceHandle) ObjectEvents(ctx context.Context, after sdk.EventCursor, limit int) ([]sdk.ObjectEvent, error) {
+	space, err := h.open()
+	if err != nil {
+		return nil, err
+	}
+	defer space.Close()
+	return space.ObjectEvents(ctx, after, limit)
 }

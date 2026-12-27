@@ -248,3 +248,10 @@ func (h *MockRenterService) DB() *gorm.DB {
 func (h *MockRenterService) SetDB(db *gorm.DB) {
 	h.componentDB = db
 }
+
+// EnsureSpace mocks the EnsureSpace method. The mock has no shared-space
+// backing, so it reports unimplemented; tests that need space behavior use the
+// real RenterService with a mocked indexd.SDK instead.
+func (h *MockRenterService) EnsureSpace(_ context.Context, _ uint, _ string) (*models.SpaceRegistry, error) {
+	return nil, fmt.Errorf("EnsureSpace is not implemented on the mock RenterService")
+}
