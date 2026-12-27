@@ -14,7 +14,10 @@ func init() {
 // event feed so that the loop can resume after restart.
 type ObjectSyncCursor struct {
 	gorm.Model
-	Cursor string // JSON-encoded slabs.Cursor
+	// Cursor holds a JSON-encoded siastorage.EventCursor. Pre-fork rows stored
+	// slabs.Cursor ({After,Key}); the ID component is lost on first read, so
+	// same-timestamp events may replay; repeat writes are idempotent.
+	Cursor string
 }
 
 func (ObjectSyncCursor) TableName() string { return "object_sync_cursor" }

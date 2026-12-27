@@ -13,7 +13,7 @@ import (
 // any existing app keys.
 func PortalAppMetadata() sdk.AppMetadata {
 	return sdk.AppMetadata{
-		ID:          types.HashBytes([]byte("lumeweb-portal")),
+		AppID:       types.HashBytes([]byte("lumeweb-portal")),
 		Name:        "LumeWeb Portal",
 		Description: "A decentralized storage and content delivery portal",
 		ServiceURL:  "https://lumeweb.com",

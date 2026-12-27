@@ -9,7 +9,6 @@ import (
 
 	"go.lumeweb.com/portal/db/models"
 	"go.sia.tech/core/types"
-	"go.sia.tech/indexd/slabs"
 	sdk "go.sia.tech/siastorage"
 	"gorm.io/gorm"
 )
@@ -18,15 +17,15 @@ import (
 
 // mockPackedUpload is a mock PackedUploader for testing.
 type mockPackedUpload struct {
-	objects      []sdk.Object
+	objects      []*sdk.Object
 	addedData    [][]byte
 	addErrOnIdx  int // -1 = no error
 	finalizeErr  error
-	finalizeVals []sdk.Object // override return value
+	finalizeVals []*sdk.Object
 	closed       bool
 }
 
-func newMockPackedUpload(objects []sdk.Object, addErrOnIdx int) *mockPackedUpload {
+func newMockPackedUpload(objects []*sdk.Object, addErrOnIdx int) *mockPackedUpload {
 	return &mockPackedUpload{
 		objects:     objects,
 		addErrOnIdx: addErrOnIdx,
@@ -53,7 +52,7 @@ func (m *mockPackedUpload) Add(_ context.Context, r io.Reader) (int64, error) {
 	return int64(len(data)), nil
 }
 
-func (m *mockPackedUpload) Finalize(_ context.Context) ([]sdk.Object, error) {
+func (m *mockPackedUpload) Finalize(_ context.Context) ([]*sdk.Object, error) {
 	if m.finalizeErr != nil {
 		return nil, m.finalizeErr
 	}
@@ -78,8 +77,9 @@ type mockSDK struct {
 	upload            *mockPackedUpload
 	uploadErr         error
 	pinErr            error
+	sealErr           error
 	deleteErr         error
-	pinnedObjs        []sdk.Object
+	pinnedObjs        []*sdk.Object
 	deletedObjs       []types.Hash256
 	objectEvents      []sdk.ObjectEvent
 	objectEventsErr   error
@@ -93,11 +93,11 @@ func (m *mockSDK) UploadPacked(_ context.Context, _ ...sdk.UploadOption) (Packed
 	return m.upload, nil
 }
 
-func (m *mockSDK) Download(_ context.Context, _ sdk.Object, _ ...sdk.DownloadOption) (io.ReadCloser, error) {
+func (m *mockSDK) Download(_ context.Context, _ *sdk.Object, _ ...sdk.DownloadOption) (io.ReadCloser, error) {
 	return nil, errors.New("not implemented")
 }
 
-func (m *mockSDK) PinObject(_ context.Context, obj sdk.Object) error {
+func (m *mockSDK) PinObject(_ context.Context, obj *sdk.Object) error {
 	m.pinnedObjs = append(m.pinnedObjs, obj)
 	return m.pinErr
 }
@@ -107,15 +107,15 @@ func (m *mockSDK) DeleteObject(_ context.Context, key [32]byte) error {
 	return m.deleteErr
 }
 
-func (m *mockSDK) SealObject(_ sdk.Object) sdk.SealedObject {
-	return sdk.SealedObject{}
+func (m *mockSDK) SealObject(_ *sdk.Object) (sdk.SealedObject, error) {
+	return sdk.SealedObject{}, m.sealErr
 }
 
-func (m *mockSDK) UnsealObject(_ sdk.SealedObject) (sdk.Object, error) {
-	return sdk.Object{}, nil
+func (m *mockSDK) UnsealObject(_ sdk.SealedObject) (*sdk.Object, error) {
+	return sdk.NewEmptyObject(), nil
 }
 
-func (m *mockSDK) ObjectEvents(_ context.Context, _ slabs.Cursor, _ int) ([]sdk.ObjectEvent, error) {
+func (m *mockSDK) ObjectEvents(_ context.Context, _ sdk.EventCursor, _ int) ([]sdk.ObjectEvent, error) {
 	m.objectEventsCalls++
 	if m.objectEventsErr != nil {
 		return nil, m.objectEventsErr
@@ -345,7 +345,7 @@ func TestMockSDK_TracksPinAndDelete(t *testing.T) {
 	mSDK := &mockSDK{}
 
 	// PinObject should track the call
-	obj := sdk.Object{} // can't easily create real sdk.Object, but mock doesn't validate
+	obj := sdk.NewEmptyObject()
 	_ = mSDK.PinObject(ctx, obj)
 	if len(mSDK.pinnedObjs) != 1 {
 		t.Errorf("expected 1 pinned object, got %d", len(mSDK.pinnedObjs))
@@ -356,5 +356,15 @@ func TestMockSDK_TracksPinAndDelete(t *testing.T) {
 	_ = mSDK.DeleteObject(ctx, key)
 	if len(mSDK.deletedObjs) != 1 {
 		t.Errorf("expected 1 deleted object, got %d", len(mSDK.deletedObjs))
+	}
+}
+
+func TestMockSDK_SealError(t *testing.T) {
+	sealErr := errors.New("seal failed")
+	mSDK := &mockSDK{sealErr: sealErr}
+
+	_, err := mSDK.SealObject(sdk.NewEmptyObject())
+	if !errors.Is(err, sealErr) {
+		t.Errorf("expected seal error %v, got %v", sealErr, err)
 	}
 }
