@@ -383,11 +383,19 @@ func (s StorageServiceDefault) DownloadObjectWithOptions(ctx context.Context, pr
 	var partialRange *core.DownloadRange = nil
 	options := s.applyStorageOptions(opts)
 
+	// Resolve the object owner from write-once upload provenance so the renter can
+	// route space-resident objects through the owner's space handle. A missing or
+	// erroring lookup is not fatal; the renter falls back to the account path.
+	ownerUserID := uint(0)
+	upload, uploadErr := s.metadata.GetUpload(ctx, protocol.Name(), objectHash)
+	if uploadErr == nil && upload != nil {
+		ownerUserID = upload.UserID
+	}
+
 	if !options.SkipMetadataCheck {
-		upload, err := s.metadata.GetUpload(ctx, protocol.Name(), objectHash)
-		if err != nil {
+		if uploadErr != nil {
 			storageMetrics.DownloadErrors.Inc()
-			return nil, err
+			return nil, uploadErr
 		}
 
 		if options.Start > 0 {
@@ -398,7 +406,7 @@ func (s StorageServiceDefault) DownloadObjectWithOptions(ctx context.Context, pr
 		}
 	}
 
-	content, err := s.renter.GetObject(ctx, protocol.Name(), protocol.EncodeFileName(objectHash), core.DownloadOptions{Range: partialRange})
+	content, err := s.renter.GetObject(ctx, protocol.Name(), protocol.EncodeFileName(objectHash), core.DownloadOptions{Range: partialRange, OwnerUserID: ownerUserID})
 	if err != nil {
 		storageMetrics.DownloadErrors.Inc()
 		return nil, err

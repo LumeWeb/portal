@@ -279,10 +279,11 @@ func WithMockRequestService() TestContextBuilderOption {
 func WithMockRenterService() TestContextBuilderOption {
 	return WithMockService(core.RENTER_SERVICE, func(tb TB, _ TestContext) any {
 		m := mocks.NewMockRenterService(tb)
-		// Unpin flows reclaim artifacts through the renter (idempotent delete).
-		// Keep the default mock permissive so tests that don't exercise reclaim
-		// don't fail on the artifact-deletion call.
+		// Unpin flows reclaim artifacts through the renter (idempotent delete); keep
+		// the default mock permissive so tests that don't exercise reclaim don't fail.
+		// Reclaim routes through DeleteObjectForUser, so accept both forms.
 		m.On("DeleteObject", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+		m.On("DeleteObjectForUser", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 		return m
 	})
 }

@@ -4,13 +4,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"errors"
 	"io"
+	"strings"
 	"testing"
 
+	"github.com/multiformats/go-multihash"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.sia.tech/core/types"
 	sdk "go.sia.tech/siastorage"
+	"gorm.io/datatypes"
 
 	"go.lumeweb.com/portal/core"
 	coreTesting "go.lumeweb.com/portal/core/testing"
@@ -139,6 +143,7 @@ func TestUploadObjectMultipart_SpaceDestination_EndToEnd(t *testing.T) {
 	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
 		space, err := renter.EnsureSpace(context.Background(), 7, "sia")
 		require.NoError(tb, err)
+		require.NotNil(tb, space)
 		require.Equal(tb, 1, mockSDK.CreateSpaceCalls)
 
 		content := []byte("hello shared space")
@@ -149,7 +154,7 @@ func TestUploadObjectMultipart_SpaceDestination_EndToEnd(t *testing.T) {
 		}
 		mockSDK.SpaceHandle = spaceHandle
 
-		params := spaceUploadParams(space, "sia", "greeting.dat", uint64(len(content)), content)
+		params := spaceUploadParams(7, "sia", "greeting.dat", uint64(len(content)), content)
 		require.NoError(tb, renter.UploadObjectMultipart(context.Background(), params))
 
 		// The space handle opened with the registry's seed.
@@ -212,12 +217,13 @@ func TestUploadObjectMultipart_SpaceDestination_LargeDirect(t *testing.T) {
 	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
 		space, err := renter.EnsureSpace(context.Background(), 7, "sia")
 		require.NoError(tb, err)
+		require.NotNil(tb, space)
 
 		data := bytes.Repeat([]byte("z"), int(slabSize*2))
 		mockSDK.SpaceHandle = &svcTesting.MockSpaceHandle{
 			Objects: map[types.Hash256]*sdk.Object{},
 		}
-		params := spaceUploadParams(space, "sia", "big.dat", uint64(len(data)), data)
+		params := spaceUploadParams(7, "sia", "big.dat", uint64(len(data)), data)
 		require.NoError(tb, renter.UploadObjectMultipart(context.Background(), params))
 
 		require.NotNil(tb, mockSDK.SpaceHandle.Upload)
@@ -227,8 +233,9 @@ func TestUploadObjectMultipart_SpaceDestination_LargeDirect(t *testing.T) {
 	}, opt)
 }
 
-// spaceUploadParams builds MultipartUploadParams with the space destination set.
-func spaceUploadParams(space *models.RenterSpace, bucket, fileName string, size uint64, data []byte) *core.MultipartUploadParams {
+// spaceUploadParams builds MultipartUploadParams carrying the caller's user
+// identity (the service provisions the space internally via EnsureSpace).
+func spaceUploadParams(userID uint, bucket, fileName string, size uint64, data []byte) *core.MultipartUploadParams {
 	return &core.MultipartUploadParams{
 		ReaderFactory: func(start, end uint) (io.ReadCloser, error) {
 			if start > uint(len(data)) {
@@ -240,9 +247,297 @@ func spaceUploadParams(space *models.RenterSpace, bucket, fileName string, size 
 			}
 			return io.NopCloser(bytes.NewReader(rust)), nil
 		},
+		UserID:   userID,
 		Bucket:   bucket,
 		FileName: fileName,
 		Size:     size,
-		Space:    space,
 	}
+}
+
+// mustMultihash computes the SHA2-256 multihash of data for seeding uploads rows.
+func mustMultihash(tb coreTesting.TB, data []byte) multihash.Multihash {
+	h, err := multihash.Sum(data, multihash.SHA2_256, -1)
+	require.NoError(tb, err)
+	return h
+}
+
+// TestProvisionAllSpaces_PairsWithUploads covers eager provisioning: only pairs that
+// already have an upload row get a registry row, and re-runs are cheap lookups.
+func TestProvisionAllSpaces_PairsWithUploads(t *testing.T) {
+	slabSize := int64(1024)
+	renter, mockSDK, _, opt := withRenterServiceAndMocks(slabSize)
+	mockSDK.CreatedSeed = testSpaceSeed
+	mockSDK.CreatedPublicKey = testSpacePublicKey
+
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		require.NoError(tb, ctx.DB().Create(&models.User{Email: "prov-a@example.com"}).Error)
+		require.NoError(tb, ctx.DB().Create(&models.User{Email: "prov-b@example.com"}).Error)
+		require.NoError(tb, ctx.DB().Create(&models.User{Email: "prov-c@example.com"}).Error)
+
+		// Two protocols in use via uploads rows.
+		require.NoError(tb, ctx.DB().Create(&models.Upload{
+			UserID: 1, Protocol: "sia", Hash: mustMultihash(tb, []byte("content-a")),
+		}).Error)
+		require.NoError(tb, ctx.DB().Create(&models.Upload{
+			UserID: 2, Protocol: "ipfs", Hash: mustMultihash(tb, []byte("content-b")),
+		}).Error)
+
+		stats, err := renter.ProvisionAllSpaces(context.Background())
+		require.NoError(tb, err)
+		assert.Equal(tb, 2, stats.Ensured, "one space per pair with an upload row")
+		assert.Equal(tb, 0, stats.Failed)
+
+		var rows []models.RenterSpace
+		require.NoError(tb, ctx.DB().Find(&rows).Error)
+		assert.Len(tb, rows, 2)
+		assert.Equal(tb, 2, mockSDK.CreateSpaceCalls)
+
+		var idle int64
+		require.NoError(tb, ctx.DB().Model(&models.RenterSpace{}).Where("user_id = ?", 3).Count(&idle).Error)
+		assert.EqualValues(tb, 0, idle, "a user without upload rows must not be provisioned")
+
+		// Re-run: registry rows are reused, no new CreateSpace calls.
+		stats2, err := renter.ProvisionAllSpaces(context.Background())
+		require.NoError(tb, err)
+		assert.Equal(tb, 2, stats2.Ensured)
+		assert.Equal(tb, 0, stats2.Failed)
+		assert.Equal(tb, 2, mockSDK.CreateSpaceCalls, "re-run must not re-create spaces")
+	}, opt)
+}
+
+// TestMigrateObjectsToSpaces_Backfill walks the backfill end to end: an uploads row
+// in, the object pinned into the owner's space with the account copy retained, and
+// an idempotent re-run that skips the already-pinned object.
+func TestMigrateObjectsToSpaces_Backfill(t *testing.T) {
+	slabSize := int64(1024)
+	renter, mockSDK, _, opt := withRenterServiceAndMocks(slabSize)
+	mockSDK.CreatedSeed = testSpaceSeed
+	mockSDK.CreatedPublicKey = testSpacePublicKey
+
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		// Register a storage protocol whose EncodeFileName is deterministic.
+		testProto := coreTesting.NewMockProtocol(t, "sia")
+		testProto.EncodeFileNameFunc = func(h core.StorageHash) string {
+			return "enc_" + h.Multihash().String()
+		}
+		core.RegisterProtocol("sia", testProto)
+
+		require.NoError(tb, ctx.DB().Create(&models.User{Email: "mig-user@example.com"}).Error)
+
+		data := bytes.Repeat([]byte("m"), int(slabSize*2))
+		mh := mustMultihash(tb, data)
+		objectKey := testProto.EncodeFileName(core.NewStorageHashFromMultihash(mh, 0, nil))
+
+		// Legacy row: the non-multipart account-path upload (large object →
+		// direct) produces an uploaded renter_objects row with SealedData,
+		// pinned via the ACCOUNT SDK. This is exactly what the backfill meets.
+		mockSDK.UnsealObj = sdk.NewEmptyObject()
+		require.NoError(tb, renter.UploadObject(context.Background(), bytes.NewReader(data), "sia", objectKey, mh))
+		assert.Len(tb, mockSDK.PinnedObjs, 1, "legacy upload pins through the account SDK")
+
+		// Seed the uploads row carrying owner provenance.
+		require.NoError(tb, ctx.DB().Create(&models.Upload{
+			UserID: 1, Protocol: "sia", Hash: mh, Size: uint64(len(data)),
+		}).Error)
+
+		mockSDK.SpaceHandle = &svcTesting.MockSpaceHandle{Objects: map[types.Hash256]*sdk.Object{}}
+
+		stats, err := renter.MigrateObjectsToSpaces(context.Background())
+		require.NoError(tb, err)
+		assert.Equal(tb, 1, stats.Total)
+		assert.Equal(tb, 1, stats.Migrated)
+		assert.Equal(tb, 0, stats.SkippedInSpace)
+		assert.Equal(tb, 0, stats.ReuploadCandidates)
+		assert.Equal(tb, 0, stats.Unattributable)
+		assert.Equal(tb, 0, stats.Errors)
+
+		require.NotNil(tb, mockSDK.SpaceHandle)
+		assert.Len(tb, mockSDK.SpaceHandle.PinnedObjs, 1, "object must be pinned into the owner's space")
+		assert.Empty(tb, mockSDK.DeletedObjs, "account-side copy must be retained")
+
+		// Idempotent re-run: the object is already in the space.
+		stats2, err := renter.MigrateObjectsToSpaces(context.Background())
+		require.NoError(tb, err)
+		assert.Equal(tb, 1, stats2.Total)
+		assert.Equal(tb, 0, stats2.Migrated)
+		assert.Equal(tb, 1, stats2.SkippedInSpace)
+		assert.Len(tb, mockSDK.SpaceHandle.PinnedObjs, 1, "re-run must not re-pin")
+	}, opt)
+}
+
+// TestMigrateObjectsToSpaces_SkipsAndCandidates covers the non-fatal branches: empty
+// SealedData counts as re-upload candidate, missing renter_objects rows are skipped,
+// and anonymous rows count as unattributable. The run never fails.
+func TestMigrateObjectsToSpaces_SkipsAndCandidates(t *testing.T) {
+	slabSize := int64(1024)
+	renter, mockSDK, _, opt := withRenterServiceAndMocks(slabSize)
+
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		testProto := coreTesting.NewMockProtocol(t, "sia")
+		testProto.EncodeFileNameFunc = func(h core.StorageHash) string {
+			return "enc_" + h.Multihash().String()
+		}
+		core.RegisterProtocol("sia", testProto)
+
+		// A: uploaded row with EMPTY sealed_data → re-upload candidate.
+		dataA := []byte("no-sealed-data")
+		mhA := mustMultihash(tb, dataA)
+		keyA := testProto.EncodeFileName(core.NewStorageHashFromMultihash(mhA, 0, nil))
+		require.NoError(tb, ctx.DB().Create(&models.RenterObject{
+			Protocol: "sia", Bucket: "sia", ObjectKey: keyA,
+			SiaObjectID: strings.Repeat("00", 32),
+			Size:        int64(len(dataA)),
+			Status:      models.RenterObjectStatusUploaded,
+		}).Error)
+		require.NoError(tb, ctx.DB().Create(&models.Upload{
+			UserID: 1, Protocol: "sia", Hash: mhA,
+		}).Error)
+
+		// B: uploads row with NO renter_objects row → skipped silently.
+		mhB := mustMultihash(tb, []byte("no-object-row"))
+		require.NoError(tb, ctx.DB().Create(&models.Upload{
+			UserID: 1, Protocol: "sia", Hash: mhB,
+		}).Error)
+
+		// C: anonymous upload (no user provenance) → unattributable.
+		mhC := mustMultihash(tb, []byte("anonymous"))
+		require.NoError(tb, ctx.DB().Create(&models.Upload{
+			UserID: 0, Protocol: "sia", Hash: mhC,
+		}).Error)
+
+		stats, err := renter.MigrateObjectsToSpaces(context.Background())
+		require.NoError(tb, err, "the run must not fail on candidate/skip branches")
+		assert.Equal(tb, 3, stats.Total)
+		assert.Equal(tb, 0, stats.Migrated)
+		assert.Equal(tb, 1, stats.ReuploadCandidates)
+		assert.Equal(tb, 1, stats.Unattributable)
+		assert.Equal(tb, 0, stats.Errors)
+		assert.Nil(tb, mockSDK.SpaceHandle, "no space work for candidate/skip branches")
+	}, opt)
+}
+
+// TestGetObject_OwnerRoutesThroughSpace covers read-path convergence: with an owner
+// and a registry row present the download routes through the owner's space handle.
+// Without either it falls back to the account path.
+func TestGetObject_OwnerRoutesThroughSpace(t *testing.T) {
+	slabSize := int64(1024)
+	renter, mockSDK, _, opt := withRenterServiceAndMocks(slabSize)
+	mockSDK.CreatedSeed = testSpaceSeed
+	mockSDK.CreatedPublicKey = testSpacePublicKey
+
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		space, err := renter.EnsureSpace(context.Background(), 5, "sia")
+		require.NoError(tb, err)
+		require.NotNil(tb, space)
+
+		mockSDK.UnsealObj = sdk.NewEmptyObject()
+		mockSDK.DownloadData = []byte("account content")
+		mockSDK.SpaceHandle = &svcTesting.MockSpaceHandle{
+			Objects:      map[types.Hash256]*sdk.Object{},
+			DownloadData: []byte("space content"),
+		}
+
+		require.NoError(tb, ctx.DB().Create(&models.RenterObject{
+			Protocol: "sia", Bucket: "sia", ObjectKey: "owned.dat",
+			SiaObjectID: strings.Repeat("ab", 32),
+			SealedData:  datatypes.JSON([]byte(`{"encryptedDataKey":null}`)),
+			Size:        2,
+			Status:      models.RenterObjectStatusUploaded,
+		}).Error)
+
+		// Owner supplied → the space handle serves the download.
+		rc, err := renter.GetObject(context.Background(), "sia", "owned.dat", core.DownloadOptions{OwnerUserID: 5})
+		require.NoError(tb, err)
+		got, readErr := io.ReadAll(rc)
+		require.NoError(tb, readErr)
+		require.NoError(tb, rc.Close())
+		assert.Equal(tb, []byte("space content"), got)
+
+		// No owner → account path.
+		rc, err = renter.GetObject(context.Background(), "sia", "owned.dat", core.DownloadOptions{})
+		require.NoError(tb, err)
+		got, readErr = io.ReadAll(rc)
+		require.NoError(tb, readErr)
+		require.NoError(tb, rc.Close())
+		assert.Equal(tb, []byte("account content"), got)
+
+		// Owner without a registry row → account fallback.
+		rc, err = renter.GetObject(context.Background(), "sia", "owned.dat", core.DownloadOptions{OwnerUserID: 99})
+		require.NoError(tb, err)
+		got, readErr = io.ReadAll(rc)
+		require.NoError(tb, readErr)
+		require.NoError(tb, rc.Close())
+		assert.Equal(tb, []byte("account content"), got)
+	}, opt)
+}
+
+// TestDeleteObjectForUser_RoutesThroughSpace covers delete convergence: with a
+// registry row the indexer-side delete goes through the owner's space handle, and
+// without one it falls back to the account path.
+func TestDeleteObjectForUser_RoutesThroughSpace(t *testing.T) {
+	slabSize := int64(1024)
+	renter, mockSDK, _, opt := withRenterServiceAndMocks(slabSize)
+	mockSDK.CreatedSeed = testSpaceSeed
+	mockSDK.CreatedPublicKey = testSpacePublicKey
+
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		space, err := renter.EnsureSpace(context.Background(), 5, "sia")
+		require.NoError(tb, err)
+		require.NotNil(tb, space)
+
+		mockSDK.SpaceHandle = &svcTesting.MockSpaceHandle{Objects: map[types.Hash256]*sdk.Object{}}
+
+		require.NoError(tb, ctx.DB().Create(&models.RenterObject{
+			Protocol: "sia", Bucket: "sia", ObjectKey: "del.dat",
+			SiaObjectID: strings.Repeat("cd", 32),
+			Size:        1,
+			Status:      models.RenterObjectStatusUploaded,
+		}).Error)
+
+		require.NoError(tb, renter.DeleteObjectForUser(context.Background(), 5, "sia", "del.dat"))
+		assert.Len(tb, mockSDK.SpaceHandle.DeletedIDs, 1, "delete must route through the space handle")
+		assert.Empty(tb, mockSDK.DeletedObjs, "space delete must not touch the account path")
+		var count int64
+		require.NoError(tb, ctx.DB().Model(&models.RenterObject{}).Where("object_key = ?", "del.dat").Count(&count).Error)
+		assert.EqualValues(tb, 0, count, "DB row must be removed")
+
+		// Without a registry row → account fallback.
+		require.NoError(tb, ctx.DB().Create(&models.RenterObject{
+			Protocol: "sia", Bucket: "sia", ObjectKey: "del2.dat",
+			SiaObjectID: strings.Repeat("ef", 32),
+			Size:        1,
+			Status:      models.RenterObjectStatusUploaded,
+		}).Error)
+		require.NoError(tb, renter.DeleteObjectForUser(context.Background(), 99, "sia", "del2.dat"))
+		assert.Len(tb, mockSDK.DeletedObjs, 1, "no registry row → account path")
+	}, opt)
+}
+
+// TestDeleteObjectForUser_SpaceFailure_NoAccountFallback covers a registry row whose
+// space delete fails: the object was never in the account path, so the fallback must
+// not run and the failure must surface instead of vanishing.
+func TestDeleteObjectForUser_SpaceFailure_NoAccountFallback(t *testing.T) {
+	slabSize := int64(1024)
+	renter, mockSDK, _, opt := withRenterServiceAndMocks(slabSize)
+	mockSDK.CreatedSeed = testSpaceSeed
+	mockSDK.CreatedPublicKey = testSpacePublicKey
+
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		_, err := renter.EnsureSpace(context.Background(), 7, "sia")
+		require.NoError(tb, err)
+		mockSDK.SpaceHandle = &svcTesting.MockSpaceHandle{
+			Objects:   map[types.Hash256]*sdk.Object{},
+			DeleteErr: errors.New("space delete failed"),
+		}
+
+		require.NoError(tb, ctx.DB().Create(&models.RenterObject{
+			Protocol: "sia", Bucket: "sia", ObjectKey: "fail.dat",
+			SiaObjectID: strings.Repeat("ab", 32),
+			Size:        1,
+			Status:      models.RenterObjectStatusUploaded,
+		}).Error)
+
+		require.NoError(tb, renter.DeleteObjectForUser(context.Background(), 7, "sia", "fail.dat"))
+		assert.Empty(tb, mockSDK.DeletedObjs, "a failed space delete must not fall back to the account path")
+	}, opt)
 }

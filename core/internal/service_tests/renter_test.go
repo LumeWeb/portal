@@ -108,6 +108,7 @@ func TestRenterService_UploadObjectMultipart_Direct(t *testing.T) {
 			ReaderFactory: func(start, end uint) (io.ReadCloser, error) {
 				return io.NopCloser(bytes.NewReader(data[start:end])), nil
 			},
+			UserID:   1,
 			Bucket:   "sia",
 			FileName: "large.dat",
 			Size:     uint64(len(data)),
@@ -115,7 +116,9 @@ func TestRenterService_UploadObjectMultipart_Direct(t *testing.T) {
 		err := renter.UploadObjectMultipart(context.Background(), params)
 		require.NoError(tb, err)
 
-		assert.Len(tb, mockSDK.PinnedObjs, 1)
+		require.NotNil(tb, mockSDK.SpaceHandle, "multipart upload must route through the caller's space handle")
+		assert.Len(tb, mockSDK.SpaceHandle.PinnedObjs, 1)
+		assert.Empty(tb, mockSDK.PinnedObjs, "legacy account pin path is retired for multipart uploads")
 
 		var siaObj models.RenterObject
 		require.NoError(tb, ctx.DB().Where("protocol = ? AND object_key = ?", "sia", "large.dat").First(&siaObj).Error)
@@ -124,13 +127,18 @@ func TestRenterService_UploadObjectMultipart_Direct(t *testing.T) {
 	}, opt)
 }
 
-func TestRenterService_UploadObjectMultipart_Staged(t *testing.T) {
+// Multipart uploads never stage — even objects below the slab threshold go
+// direct through the caller's space handle (the packing loop would upload them
+// via the account SDK, i.e. to the wrong destination).
+func TestRenterService_UploadObjectMultipart_SmallObjectGoesThroughSpace(t *testing.T) {
 	var renter *service.RenterService
+	var mockSDK *svcTesting.MockRenterSDK
 	var mockStaging *svcTesting.MockStagingBackend
 
 	slabSize := int64(1024)
-	r, _, staging, opt := withRenterServiceAndMocks(slabSize)
+	r, sdkMock, staging, opt := withRenterServiceAndMocks(slabSize)
 	renter = r
+	mockSDK = sdkMock
 	mockStaging = staging
 
 	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
@@ -139,6 +147,7 @@ func TestRenterService_UploadObjectMultipart_Staged(t *testing.T) {
 			ReaderFactory: func(start, end uint) (io.ReadCloser, error) {
 				return io.NopCloser(bytes.NewReader(data[start:end])), nil
 			},
+			UserID:   1,
 			Bucket:   "sia",
 			FileName: "tiny.dat",
 			Size:     uint64(len(data)),
@@ -146,12 +155,38 @@ func TestRenterService_UploadObjectMultipart_Staged(t *testing.T) {
 		err := renter.UploadObjectMultipart(context.Background(), params)
 		require.NoError(tb, err)
 
-		assert.Len(tb, mockStaging.Data, 1)
+		assert.Empty(tb, mockStaging.Data, "multipart uploads must not stage")
+		require.NotNil(tb, mockSDK.SpaceHandle)
+		assert.Len(tb, mockSDK.SpaceHandle.PinnedObjs, 1)
 
 		var siaObj models.RenterObject
 		require.NoError(tb, ctx.DB().Where("protocol = ? AND object_key = ?", "sia", "tiny.dat").First(&siaObj).Error)
-		assert.Equal(tb, models.RenterObjectStatusStaged, siaObj.Status)
-		assert.NotEmpty(tb, siaObj.StagingKey)
+		assert.Equal(tb, models.RenterObjectStatusUploaded, siaObj.Status)
+	}, opt)
+}
+
+// Multipart uploads without a user identity are rejected — shared spaces are
+// keyed per (user, protocol) and anonymous callers have no destination.
+func TestRenterService_UploadObjectMultipart_NoUserIdentity(t *testing.T) {
+	slabSize := int64(1024)
+	renter, mockSDK, _, opt := withRenterServiceAndMocks(slabSize)
+
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, _ coreTesting.TestContext) {
+		data := []byte("anonymous multipart")
+		params := &core.MultipartUploadParams{
+			ReaderFactory: func(start, end uint) (io.ReadCloser, error) {
+				return io.NopCloser(bytes.NewReader(data[start:end])), nil
+			},
+			Bucket:   "sia",
+			FileName: "anon.dat",
+			Size:     uint64(len(data)),
+		}
+		err := renter.UploadObjectMultipart(context.Background(), params)
+		require.Error(tb, err)
+		assert.ErrorIs(tb, err, core.ErrUploadUserRequired)
+
+		assert.Empty(tb, mockSDK.PinnedObjs)
+		assert.Nil(tb, mockSDK.SpaceHandle, "no space may be opened without a user identity")
 	}, opt)
 }
 
@@ -160,7 +195,7 @@ func TestRenterService_UploadObjectMultipart_UnknownSize(t *testing.T) {
 	var readerFactoryCalled bool
 
 	slabSize := int64(1024)
-	r, _, _, opt := withRenterServiceAndMocks(slabSize)
+	r, sdkMock, _, opt := withRenterServiceAndMocks(slabSize)
 	renter = r
 
 	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
@@ -178,6 +213,7 @@ func TestRenterService_UploadObjectMultipart_UnknownSize(t *testing.T) {
 				}
 				return io.NopCloser(bytes.NewReader(data[start:actualEnd])), nil
 			},
+			UserID:   1,
 			Bucket:   "sia",
 			FileName: "unknown.dat",
 			Size:     0,
@@ -186,6 +222,7 @@ func TestRenterService_UploadObjectMultipart_UnknownSize(t *testing.T) {
 		require.NoError(tb, err)
 
 		assert.True(tb, readerFactoryCalled)
+		require.NotNil(tb, sdkMock.SpaceHandle, "multipart upload must route through the caller's space handle")
 
 		var siaObj models.RenterObject
 		require.NoError(tb, ctx.DB().Where("protocol = ? AND object_key = ?", "sia", "unknown.dat").First(&siaObj).Error)
@@ -587,7 +624,9 @@ func TestRenterService_UploadMultipart_PinFailure_OrphanCleanup(t *testing.T) {
 	r, sdkMock, _, opt := withRenterServiceAndMocks(slabSize)
 	renter = r
 	mockSDK = sdkMock
-	mockSDK.PinErr = errors.New("pin failed")
+	// Multipart pins go through the space handle, so the injectable pin failure
+	// lives on the space mock.
+	mockSDK.SpaceHandle = &svcTesting.MockSpaceHandle{PinErr: errors.New("pin failed")}
 
 	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
 		data := bytes.Repeat([]byte("b"), int(slabSize*2))
@@ -599,6 +638,7 @@ func TestRenterService_UploadMultipart_PinFailure_OrphanCleanup(t *testing.T) {
 				}
 				return io.NopCloser(bytes.NewReader(data[start:actualEnd])), nil
 			},
+			UserID:   1,
 			Bucket:   "sia",
 			FileName: "multipartpinfail.dat",
 			Size:     uint64(len(data)),
@@ -607,7 +647,9 @@ func TestRenterService_UploadMultipart_PinFailure_OrphanCleanup(t *testing.T) {
 		require.Error(tb, err)
 		assert.Contains(tb, err.Error(), "failed to pin object")
 
-		assert.Len(tb, mockSDK.DeletedObjs, 1)
+		// Orphan cleanup goes through the space handle too.
+		assert.Len(tb, mockSDK.SpaceHandle.DeletedIDs, 1)
+		assert.Empty(tb, mockSDK.DeletedObjs, "legacy account delete path is not used for space destinations")
 	}, opt)
 }
 
@@ -660,6 +702,7 @@ func TestRenterService_UploadMultipart_SealFailure_OrphanCleanup(t *testing.T) {
 				}
 				return io.NopCloser(bytes.NewReader(data[start:actualEnd])), nil
 			},
+			UserID:   1,
 			Bucket:   "sia",
 			FileName: "multipartsealfail.dat",
 			Size:     uint64(len(data)),
@@ -669,8 +712,9 @@ func TestRenterService_UploadMultipart_SealFailure_OrphanCleanup(t *testing.T) {
 		assert.Contains(tb, err.Error(), "failed to seal object")
 		require.ErrorIs(tb, err, sealErr, "returned error must wrap the seal failure cause")
 
-		assert.Len(tb, mockSDK.DeletedObjs, 1,
-			"already-pinned object should be deleted after seal failure")
+		assert.Len(tb, mockSDK.SpaceHandle.DeletedIDs, 1,
+			"already-pinned object should be deleted from the space after seal failure")
+		assert.Empty(tb, mockSDK.DeletedObjs, "legacy account delete path is not used for space destinations")
 	}, opt)
 }
 
@@ -824,6 +868,7 @@ func TestRenterService_UploadMultipart_SingleAddCall(t *testing.T) {
 				}
 				return io.NopCloser(bytes.NewReader(data[start:actualEnd])), nil
 			},
+			UserID:   1,
 			Bucket:   "sia",
 			FileName: "singleadd.dat",
 			Size:     uint64(len(data)),
@@ -831,7 +876,9 @@ func TestRenterService_UploadMultipart_SingleAddCall(t *testing.T) {
 		err := renter.UploadObjectMultipart(context.Background(), params)
 		require.NoError(tb, err)
 
-		assert.Len(tb, mockSDK.Upload.AddedData, 1,
+		require.NotNil(tb, mockSDK.SpaceHandle)
+		require.NotNil(tb, mockSDK.SpaceHandle.Upload)
+		assert.Len(tb, mockSDK.SpaceHandle.Upload.AddedData, 1,
 			"should use a single Add() call, not multiple — prevents orphaned packed objects")
 	}, opt)
 }
@@ -894,6 +941,7 @@ func TestRenterService_UploadObjectMultipart_IdempotentSkip(t *testing.T) {
 			ReaderFactory: func(start, end uint) (io.ReadCloser, error) {
 				return io.NopCloser(bytes.NewReader(data[start:end])), nil
 			},
+			UserID:   1,
 			Bucket:   "sia",
 			FileName: "dup-multipart.dat",
 			Size:     uint64(len(data)),
@@ -902,12 +950,14 @@ func TestRenterService_UploadObjectMultipart_IdempotentSkip(t *testing.T) {
 		// First upload succeeds.
 		err := renter.UploadObjectMultipart(context.Background(), params)
 		require.NoError(tb, err)
-		assert.Len(tb, mockSDK.PinnedObjs, 1)
+		require.NotNil(tb, mockSDK.SpaceHandle)
+		assert.Len(tb, mockSDK.SpaceHandle.PinnedObjs, 1)
 
 		// Second upload should skip.
 		err = renter.UploadObjectMultipart(context.Background(), params)
 		require.NoError(tb, err, "duplicate multipart upload should be idempotent")
-		assert.Len(tb, mockSDK.PinnedObjs, 1, "should not pin a second object")
+		assert.Len(tb, mockSDK.SpaceHandle.PinnedObjs, 1, "should not pin a second object")
+		assert.Equal(tb, 1, mockSDK.CreateSpaceCalls, "registry row must be reused, not re-provisioned")
 	}, opt)
 }
 
@@ -980,6 +1030,7 @@ func TestRenterService_UploadObjectMultipart_StagedRowIdempotentSkip(t *testing.
 			ReaderFactory: func(start, end uint) (io.ReadCloser, error) {
 				return io.NopCloser(bytes.NewReader(data[start:end])), nil
 			},
+			UserID:   1,
 			Bucket:   "ipfs",
 			FileName: "QmTLjWA9LarYchTA99s9BsJXXaXZ3dVhujEbydKsGwKQVz",
 			Size:     uint64(len(data)),
@@ -988,6 +1039,7 @@ func TestRenterService_UploadObjectMultipart_StagedRowIdempotentSkip(t *testing.
 		err := renter.UploadObjectMultipart(context.Background(), params)
 		require.NoError(tb, err, "multipart upload with existing staged row should be idempotent")
 		assert.Empty(tb, mockSDK.PinnedObjs, "should not pin when a staged row already exists")
+		assert.Nil(tb, mockSDK.SpaceHandle, "skip happens before space provisioning; no space may be opened")
 	}, opt)
 }
 
