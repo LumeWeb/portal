@@ -132,7 +132,7 @@ func (p *PinServiceDefault) AccountPins(ctx context.Context, id uint, createdAft
 	)
 }
 
-func (p *PinServiceDefault) DeletePinByHash(ctx context.Context, hash core.StorageHash, userId uint) error {
+func (p *PinServiceDefault) DeletePinByHash(ctx context.Context, protocol string, hash core.StorageHash, userId uint) error {
 	ctx, span := core.TraceMethod(ctx, "PinServiceDefault.DeletePinByHash")
 	defer span.End()
 
@@ -141,8 +141,9 @@ func (p *PinServiceDefault) DeletePinByHash(ctx context.Context, hash core.Stora
 		pinMetrics.PinFailed.WithLabelValues(pinMetrics.LabelOpDelete),
 		func() error {
 			pinRecord, err := p.QueryPin(ctx, nil, core.PinFilter{
-				Hash:   hash,
-				UserID: userId,
+				Hash:     hash,
+				UserID:   userId,
+				Protocol: protocol,
 			})
 			if err != nil {
 				if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -160,7 +161,7 @@ func (p *PinServiceDefault) DeletePinByHash(ctx context.Context, hash core.Stora
 	)
 }
 
-func (p *PinServiceDefault) GetPinByHash(ctx context.Context, hash core.StorageHash, userId uint) (*models.Pin, error) {
+func (p *PinServiceDefault) GetPinByHash(ctx context.Context, protocol string, hash core.StorageHash, userId uint) (*models.Pin, error) {
 	ctx, span := core.TraceMethod(ctx, "PinServiceDefault.GetPinByHash")
 	defer span.End()
 
@@ -169,8 +170,9 @@ func (p *PinServiceDefault) GetPinByHash(ctx context.Context, hash core.StorageH
 		pinMetrics.PinFailed.WithLabelValues(pinMetrics.LabelOpGet),
 		func() (*models.Pin, error) {
 			pinRecord, err := p.QueryPin(ctx, nil, core.PinFilter{
-				Hash:   hash,
-				UserID: userId,
+				Hash:     hash,
+				UserID:   userId,
+				Protocol: protocol,
 			})
 			if err == nil {
 				pinMetrics.PinsQueried.WithLabelValues(pinMetrics.LabelOpGet).Inc()
@@ -180,7 +182,7 @@ func (p *PinServiceDefault) GetPinByHash(ctx context.Context, hash core.StorageH
 	)
 }
 
-func (p *PinServiceDefault) PinByHash(ctx context.Context, hash core.StorageHash, userId uint, protocolData any) error {
+func (p *PinServiceDefault) PinByHash(ctx context.Context, protocol string, hash core.StorageHash, userId uint, protocolData any) error {
 	ctx, span := core.TraceMethod(ctx, "PinServiceDefault.PinByHash")
 	defer span.End()
 
@@ -188,7 +190,7 @@ func (p *PinServiceDefault) PinByHash(ctx context.Context, hash core.StorageHash
 		pinMetrics.PinDuration.WithLabelValues(pinMetrics.LabelOpCreate),
 		pinMetrics.PinFailed.WithLabelValues(pinMetrics.LabelOpCreate),
 		func() error {
-			upload, err := p.metadata.GetUpload(ctx, hash)
+			upload, err := p.metadata.GetUpload(ctx, protocol, hash)
 			if err != nil {
 				return err
 			}
@@ -238,15 +240,9 @@ func (p *PinServiceDefault) UploadPinnedByUser(ctx context.Context, hash core.St
 		pinMetrics.PinDuration.WithLabelValues(pinMetrics.LabelOpCheckUser),
 		pinMetrics.PinFailed.WithLabelValues(pinMetrics.LabelOpCheckUser),
 		func() (bool, error) {
-			upload, err := p.metadata.GetUpload(ctx, hash)
-			if err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
-					return false, nil
-				}
-				return false, err
-			}
-
-			filter := core.PinFilter{UploadID: upload.ID}
+			// Check pin existence directly by hash; this check is not protocol-scoped,
+			// so it no longer needs to resolve a single upload row first.
+			filter := core.PinFilter{Hash: hash}
 			if userId != 0 {
 				filter.UserID = userId
 			}

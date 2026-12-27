@@ -180,16 +180,16 @@ func (_c *MockUploadService_DB_Call) RunAndReturn(run func() *gorm.DB) *MockUplo
 }
 
 // DeleteUpload provides a mock function for the type MockUploadService
-func (_mock *MockUploadService) DeleteUpload(ctx context.Context, objectHash core.StorageHash) error {
-	ret := _mock.Called(ctx, objectHash)
+func (_mock *MockUploadService) DeleteUpload(ctx context.Context, protocol string, objectHash core.StorageHash) error {
+	ret := _mock.Called(ctx, protocol, objectHash)
 
 	if len(ret) == 0 {
 		panic("no return value specified for DeleteUpload")
 	}
 
 	var r0 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, core.StorageHash) error); ok {
-		r0 = returnFunc(ctx, objectHash)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, core.StorageHash) error); ok {
+		r0 = returnFunc(ctx, protocol, objectHash)
 	} else {
 		r0 = ret.Error(0)
 	}
@@ -203,24 +203,30 @@ type MockUploadService_DeleteUpload_Call struct {
 
 // DeleteUpload is a helper method to define mock.On call
 //   - ctx context.Context
+//   - protocol string
 //   - objectHash core.StorageHash
-func (_e *MockUploadService_Expecter) DeleteUpload(ctx any, objectHash any) *MockUploadService_DeleteUpload_Call {
-	return &MockUploadService_DeleteUpload_Call{Call: _e.mock.On("DeleteUpload", ctx, objectHash)}
+func (_e *MockUploadService_Expecter) DeleteUpload(ctx any, protocol any, objectHash any) *MockUploadService_DeleteUpload_Call {
+	return &MockUploadService_DeleteUpload_Call{Call: _e.mock.On("DeleteUpload", ctx, protocol, objectHash)}
 }
 
-func (_c *MockUploadService_DeleteUpload_Call) Run(run func(ctx context.Context, objectHash core.StorageHash)) *MockUploadService_DeleteUpload_Call {
+func (_c *MockUploadService_DeleteUpload_Call) Run(run func(ctx context.Context, protocol string, objectHash core.StorageHash)) *MockUploadService_DeleteUpload_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
 			arg0 = args[0].(context.Context)
 		}
-		var arg1 core.StorageHash
+		var arg1 string
 		if args[1] != nil {
-			arg1 = args[1].(core.StorageHash)
+			arg1 = args[1].(string)
+		}
+		var arg2 core.StorageHash
+		if args[2] != nil {
+			arg2 = args[2].(core.StorageHash)
 		}
 		run(
 			arg0,
 			arg1,
+			arg2,
 		)
 	})
 	return _c
@@ -231,7 +237,7 @@ func (_c *MockUploadService_DeleteUpload_Call) Return(err error) *MockUploadServ
 	return _c
 }
 
-func (_c *MockUploadService_DeleteUpload_Call) RunAndReturn(run func(ctx context.Context, objectHash core.StorageHash) error) *MockUploadService_DeleteUpload_Call {
+func (_c *MockUploadService_DeleteUpload_Call) RunAndReturn(run func(ctx context.Context, protocol string, objectHash core.StorageHash) error) *MockUploadService_DeleteUpload_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -299,8 +305,8 @@ func (_c *MockUploadService_GetAllUploads_Call) RunAndReturn(run func(ctx contex
 }
 
 // GetUpload provides a mock function for the type MockUploadService
-func (_mock *MockUploadService) GetUpload(ctx context.Context, objectHash core.StorageHash) (*models.Upload, error) {
-	ret := _mock.Called(ctx, objectHash)
+func (_mock *MockUploadService) GetUpload(ctx context.Context, protocol string, objectHash core.StorageHash) (*models.Upload, error) {
+	ret := _mock.Called(ctx, protocol, objectHash)
 
 	if len(ret) == 0 {
 		panic("no return value specified for GetUpload")
@@ -308,18 +314,18 @@ func (_mock *MockUploadService) GetUpload(ctx context.Context, objectHash core.S
 
 	var r0 *models.Upload
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, core.StorageHash) (*models.Upload, error)); ok {
-		return returnFunc(ctx, objectHash)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, core.StorageHash) (*models.Upload, error)); ok {
+		return returnFunc(ctx, protocol, objectHash)
 	}
-	if returnFunc, ok := ret.Get(0).(func(context.Context, core.StorageHash) *models.Upload); ok {
-		r0 = returnFunc(ctx, objectHash)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, core.StorageHash) *models.Upload); ok {
+		r0 = returnFunc(ctx, protocol, objectHash)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).(*models.Upload)
 		}
 	}
-	if returnFunc, ok := ret.Get(1).(func(context.Context, core.StorageHash) error); ok {
-		r1 = returnFunc(ctx, objectHash)
+	if returnFunc, ok := ret.Get(1).(func(context.Context, string, core.StorageHash) error); ok {
+		r1 = returnFunc(ctx, protocol, objectHash)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -333,24 +339,30 @@ type MockUploadService_GetUpload_Call struct {
 
 // GetUpload is a helper method to define mock.On call
 //   - ctx context.Context
+//   - protocol string
 //   - objectHash core.StorageHash
-func (_e *MockUploadService_Expecter) GetUpload(ctx any, objectHash any) *MockUploadService_GetUpload_Call {
-	return &MockUploadService_GetUpload_Call{Call: _e.mock.On("GetUpload", ctx, objectHash)}
+func (_e *MockUploadService_Expecter) GetUpload(ctx any, protocol any, objectHash any) *MockUploadService_GetUpload_Call {
+	return &MockUploadService_GetUpload_Call{Call: _e.mock.On("GetUpload", ctx, protocol, objectHash)}
 }
 
-func (_c *MockUploadService_GetUpload_Call) Run(run func(ctx context.Context, objectHash core.StorageHash)) *MockUploadService_GetUpload_Call {
+func (_c *MockUploadService_GetUpload_Call) Run(run func(ctx context.Context, protocol string, objectHash core.StorageHash)) *MockUploadService_GetUpload_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
 			arg0 = args[0].(context.Context)
 		}
-		var arg1 core.StorageHash
+		var arg1 string
 		if args[1] != nil {
-			arg1 = args[1].(core.StorageHash)
+			arg1 = args[1].(string)
+		}
+		var arg2 core.StorageHash
+		if args[2] != nil {
+			arg2 = args[2].(core.StorageHash)
 		}
 		run(
 			arg0,
 			arg1,
+			arg2,
 		)
 	})
 	return _c
@@ -361,7 +373,7 @@ func (_c *MockUploadService_GetUpload_Call) Return(upload *models.Upload, err er
 	return _c
 }
 
-func (_c *MockUploadService_GetUpload_Call) RunAndReturn(run func(ctx context.Context, objectHash core.StorageHash) (*models.Upload, error)) *MockUploadService_GetUpload_Call {
+func (_c *MockUploadService_GetUpload_Call) RunAndReturn(run func(ctx context.Context, protocol string, objectHash core.StorageHash) (*models.Upload, error)) *MockUploadService_GetUpload_Call {
 	_c.Call.Return(run)
 	return _c
 }

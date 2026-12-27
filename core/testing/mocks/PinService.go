@@ -516,16 +516,16 @@ func (_c *MockPinService_DeletePin_Call) RunAndReturn(run func(ctx context.Conte
 }
 
 // DeletePinByHash provides a mock function for the type MockPinService
-func (_mock *MockPinService) DeletePinByHash(ctx context.Context, hash core.StorageHash, userId uint) error {
-	ret := _mock.Called(ctx, hash, userId)
+func (_mock *MockPinService) DeletePinByHash(ctx context.Context, protocol string, hash core.StorageHash, userId uint) error {
+	ret := _mock.Called(ctx, protocol, hash, userId)
 
 	if len(ret) == 0 {
 		panic("no return value specified for DeletePinByHash")
 	}
 
 	var r0 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, core.StorageHash, uint) error); ok {
-		r0 = returnFunc(ctx, hash, userId)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, core.StorageHash, uint) error); ok {
+		r0 = returnFunc(ctx, protocol, hash, userId)
 	} else {
 		r0 = ret.Error(0)
 	}
@@ -539,30 +539,36 @@ type MockPinService_DeletePinByHash_Call struct {
 
 // DeletePinByHash is a helper method to define mock.On call
 //   - ctx context.Context
+//   - protocol string
 //   - hash core.StorageHash
 //   - userId uint
-func (_e *MockPinService_Expecter) DeletePinByHash(ctx any, hash any, userId any) *MockPinService_DeletePinByHash_Call {
-	return &MockPinService_DeletePinByHash_Call{Call: _e.mock.On("DeletePinByHash", ctx, hash, userId)}
+func (_e *MockPinService_Expecter) DeletePinByHash(ctx any, protocol any, hash any, userId any) *MockPinService_DeletePinByHash_Call {
+	return &MockPinService_DeletePinByHash_Call{Call: _e.mock.On("DeletePinByHash", ctx, protocol, hash, userId)}
 }
 
-func (_c *MockPinService_DeletePinByHash_Call) Run(run func(ctx context.Context, hash core.StorageHash, userId uint)) *MockPinService_DeletePinByHash_Call {
+func (_c *MockPinService_DeletePinByHash_Call) Run(run func(ctx context.Context, protocol string, hash core.StorageHash, userId uint)) *MockPinService_DeletePinByHash_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
 			arg0 = args[0].(context.Context)
 		}
-		var arg1 core.StorageHash
+		var arg1 string
 		if args[1] != nil {
-			arg1 = args[1].(core.StorageHash)
+			arg1 = args[1].(string)
 		}
-		var arg2 uint
+		var arg2 core.StorageHash
 		if args[2] != nil {
-			arg2 = args[2].(uint)
+			arg2 = args[2].(core.StorageHash)
+		}
+		var arg3 uint
+		if args[3] != nil {
+			arg3 = args[3].(uint)
 		}
 		run(
 			arg0,
 			arg1,
 			arg2,
+			arg3,
 		)
 	})
 	return _c
@@ -573,7 +579,7 @@ func (_c *MockPinService_DeletePinByHash_Call) Return(err error) *MockPinService
 	return _c
 }
 
-func (_c *MockPinService_DeletePinByHash_Call) RunAndReturn(run func(ctx context.Context, hash core.StorageHash, userId uint) error) *MockPinService_DeletePinByHash_Call {
+func (_c *MockPinService_DeletePinByHash_Call) RunAndReturn(run func(ctx context.Context, protocol string, hash core.StorageHash, userId uint) error) *MockPinService_DeletePinByHash_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -715,8 +721,8 @@ func (_c *MockPinService_GetPin_Call) RunAndReturn(run func(ctx context.Context,
 }
 
 // GetPinByHash provides a mock function for the type MockPinService
-func (_mock *MockPinService) GetPinByHash(ctx context.Context, hash core.StorageHash, userId uint) (*models.Pin, error) {
-	ret := _mock.Called(ctx, hash, userId)
+func (_mock *MockPinService) GetPinByHash(ctx context.Context, protocol string, hash core.StorageHash, userId uint) (*models.Pin, error) {
+	ret := _mock.Called(ctx, protocol, hash, userId)
 
 	if len(ret) == 0 {
 		panic("no return value specified for GetPinByHash")
@@ -724,18 +730,18 @@ func (_mock *MockPinService) GetPinByHash(ctx context.Context, hash core.Storage
 
 	var r0 *models.Pin
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, core.StorageHash, uint) (*models.Pin, error)); ok {
-		return returnFunc(ctx, hash, userId)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, core.StorageHash, uint) (*models.Pin, error)); ok {
+		return returnFunc(ctx, protocol, hash, userId)
 	}
-	if returnFunc, ok := ret.Get(0).(func(context.Context, core.StorageHash, uint) *models.Pin); ok {
-		r0 = returnFunc(ctx, hash, userId)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, core.StorageHash, uint) *models.Pin); ok {
+		r0 = returnFunc(ctx, protocol, hash, userId)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).(*models.Pin)
 		}
 	}
-	if returnFunc, ok := ret.Get(1).(func(context.Context, core.StorageHash, uint) error); ok {
-		r1 = returnFunc(ctx, hash, userId)
+	if returnFunc, ok := ret.Get(1).(func(context.Context, string, core.StorageHash, uint) error); ok {
+		r1 = returnFunc(ctx, protocol, hash, userId)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -749,30 +755,36 @@ type MockPinService_GetPinByHash_Call struct {
 
 // GetPinByHash is a helper method to define mock.On call
 //   - ctx context.Context
+//   - protocol string
 //   - hash core.StorageHash
 //   - userId uint
-func (_e *MockPinService_Expecter) GetPinByHash(ctx any, hash any, userId any) *MockPinService_GetPinByHash_Call {
-	return &MockPinService_GetPinByHash_Call{Call: _e.mock.On("GetPinByHash", ctx, hash, userId)}
+func (_e *MockPinService_Expecter) GetPinByHash(ctx any, protocol any, hash any, userId any) *MockPinService_GetPinByHash_Call {
+	return &MockPinService_GetPinByHash_Call{Call: _e.mock.On("GetPinByHash", ctx, protocol, hash, userId)}
 }
 
-func (_c *MockPinService_GetPinByHash_Call) Run(run func(ctx context.Context, hash core.StorageHash, userId uint)) *MockPinService_GetPinByHash_Call {
+func (_c *MockPinService_GetPinByHash_Call) Run(run func(ctx context.Context, protocol string, hash core.StorageHash, userId uint)) *MockPinService_GetPinByHash_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
 			arg0 = args[0].(context.Context)
 		}
-		var arg1 core.StorageHash
+		var arg1 string
 		if args[1] != nil {
-			arg1 = args[1].(core.StorageHash)
+			arg1 = args[1].(string)
 		}
-		var arg2 uint
+		var arg2 core.StorageHash
 		if args[2] != nil {
-			arg2 = args[2].(uint)
+			arg2 = args[2].(core.StorageHash)
+		}
+		var arg3 uint
+		if args[3] != nil {
+			arg3 = args[3].(uint)
 		}
 		run(
 			arg0,
 			arg1,
 			arg2,
+			arg3,
 		)
 	})
 	return _c
@@ -783,7 +795,7 @@ func (_c *MockPinService_GetPinByHash_Call) Return(pin *models.Pin, err error) *
 	return _c
 }
 
-func (_c *MockPinService_GetPinByHash_Call) RunAndReturn(run func(ctx context.Context, hash core.StorageHash, userId uint) (*models.Pin, error)) *MockPinService_GetPinByHash_Call {
+func (_c *MockPinService_GetPinByHash_Call) RunAndReturn(run func(ctx context.Context, protocol string, hash core.StorageHash, userId uint) (*models.Pin, error)) *MockPinService_GetPinByHash_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -1207,16 +1219,16 @@ func (_c *MockPinService_Logger_Call) RunAndReturn(run func() *core.Logger) *Moc
 }
 
 // PinByHash provides a mock function for the type MockPinService
-func (_mock *MockPinService) PinByHash(ctx context.Context, hash core.StorageHash, userId uint, protocolData any) error {
-	ret := _mock.Called(ctx, hash, userId, protocolData)
+func (_mock *MockPinService) PinByHash(ctx context.Context, protocol string, hash core.StorageHash, userId uint, protocolData any) error {
+	ret := _mock.Called(ctx, protocol, hash, userId, protocolData)
 
 	if len(ret) == 0 {
 		panic("no return value specified for PinByHash")
 	}
 
 	var r0 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, core.StorageHash, uint, any) error); ok {
-		r0 = returnFunc(ctx, hash, userId, protocolData)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, core.StorageHash, uint, any) error); ok {
+		r0 = returnFunc(ctx, protocol, hash, userId, protocolData)
 	} else {
 		r0 = ret.Error(0)
 	}
@@ -1230,36 +1242,42 @@ type MockPinService_PinByHash_Call struct {
 
 // PinByHash is a helper method to define mock.On call
 //   - ctx context.Context
+//   - protocol string
 //   - hash core.StorageHash
 //   - userId uint
 //   - protocolData any
-func (_e *MockPinService_Expecter) PinByHash(ctx any, hash any, userId any, protocolData any) *MockPinService_PinByHash_Call {
-	return &MockPinService_PinByHash_Call{Call: _e.mock.On("PinByHash", ctx, hash, userId, protocolData)}
+func (_e *MockPinService_Expecter) PinByHash(ctx any, protocol any, hash any, userId any, protocolData any) *MockPinService_PinByHash_Call {
+	return &MockPinService_PinByHash_Call{Call: _e.mock.On("PinByHash", ctx, protocol, hash, userId, protocolData)}
 }
 
-func (_c *MockPinService_PinByHash_Call) Run(run func(ctx context.Context, hash core.StorageHash, userId uint, protocolData any)) *MockPinService_PinByHash_Call {
+func (_c *MockPinService_PinByHash_Call) Run(run func(ctx context.Context, protocol string, hash core.StorageHash, userId uint, protocolData any)) *MockPinService_PinByHash_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
 			arg0 = args[0].(context.Context)
 		}
-		var arg1 core.StorageHash
+		var arg1 string
 		if args[1] != nil {
-			arg1 = args[1].(core.StorageHash)
+			arg1 = args[1].(string)
 		}
-		var arg2 uint
+		var arg2 core.StorageHash
 		if args[2] != nil {
-			arg2 = args[2].(uint)
+			arg2 = args[2].(core.StorageHash)
 		}
-		var arg3 any
+		var arg3 uint
 		if args[3] != nil {
-			arg3 = args[3].(any)
+			arg3 = args[3].(uint)
+		}
+		var arg4 any
+		if args[4] != nil {
+			arg4 = args[4].(any)
 		}
 		run(
 			arg0,
 			arg1,
 			arg2,
 			arg3,
+			arg4,
 		)
 	})
 	return _c
@@ -1270,7 +1288,7 @@ func (_c *MockPinService_PinByHash_Call) Return(err error) *MockPinService_PinBy
 	return _c
 }
 
-func (_c *MockPinService_PinByHash_Call) RunAndReturn(run func(ctx context.Context, hash core.StorageHash, userId uint, protocolData any) error) *MockPinService_PinByHash_Call {
+func (_c *MockPinService_PinByHash_Call) RunAndReturn(run func(ctx context.Context, protocol string, hash core.StorageHash, userId uint, protocolData any) error) *MockPinService_PinByHash_Call {
 	_c.Call.Return(run)
 	return _c
 }

@@ -21,8 +21,12 @@ type ProtocolUploadStat struct {
 
 type UploadService interface {
 	SaveUpload(ctx context.Context, upload *models.Upload) error
-	GetUpload(ctx context.Context, objectHash StorageHash) (*models.Upload, error)
-	DeleteUpload(ctx context.Context, objectHash StorageHash) error
+	// GetUpload resolves an upload by (protocol, hash). The same hash under
+	// different protocols resolves to distinct uploads.
+	GetUpload(ctx context.Context, protocol string, objectHash StorageHash) (*models.Upload, error)
+	// DeleteUpload deletes the upload identified by (protocol, hash). It refuses
+	// with a typed ErrKeyUploadStillReferenced error when pins still reference it.
+	DeleteUpload(ctx context.Context, protocol string, objectHash StorageHash) error
 	GetAllUploads(ctx context.Context) ([]*models.Upload, error)
 	GetUploadByID(ctx context.Context, uploadID uint) (*models.Upload, error)
 

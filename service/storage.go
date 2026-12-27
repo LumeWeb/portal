@@ -228,7 +228,7 @@ func (s StorageServiceDefault) UploadObject(ctx context.Context, request core.St
 
 	span.SetAttributes(attribute.String("hash", hash.String()))
 
-	meta, err := s.metadata.GetUpload(ctx, hash)
+	meta, err := s.metadata.GetUpload(ctx, request.Protocol().Name(), hash)
 	if err == nil {
 		storageMetrics.UploadDuration.Observe(time.Since(startTime).Seconds())
 		storageMetrics.StorageCacheHits.Inc()
@@ -384,7 +384,7 @@ func (s StorageServiceDefault) DownloadObjectWithOptions(ctx context.Context, pr
 	options := s.applyStorageOptions(opts)
 
 	if !options.SkipMetadataCheck {
-		upload, err := s.metadata.GetUpload(ctx, objectHash)
+		upload, err := s.metadata.GetUpload(ctx, protocol.Name(), objectHash)
 		if err != nil {
 			storageMetrics.DownloadErrors.Inc()
 			return nil, err

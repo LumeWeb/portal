@@ -64,7 +64,7 @@ func TestStorageService_DownloadObject(t *testing.T) {
 
 		// Setup mock services
 		uploadService := coreTesting.GetMockUploadService(ctx)
-		uploadService.EXPECT().GetUpload(mock.Anything, mockStorageHash).Return(upload, nil)
+		uploadService.EXPECT().GetUpload(mock.Anything, "testprotocol", mockStorageHash).Return(upload, nil)
 
 		renterService := coreTesting.GetMockRenterService(ctx)
 		renterService.EXPECT().GetObject(
