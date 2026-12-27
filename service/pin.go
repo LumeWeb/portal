@@ -319,12 +319,40 @@ func (p *PinServiceDefault) CreatePin(ctx context.Context, pin *models.Pin, prot
 		pinMetrics.PinDuration.WithLabelValues(pinMetrics.LabelOpCreate),
 		pinMetrics.PinFailed.WithLabelValues(pinMetrics.LabelOpCreate),
 		func() (*models.Pin, error) {
+			// Attempt the insert; the unique index on (upload_id, user_id) makes this an
+			// idempotent claim. Unlike FirstOrCreate, plain Create does not preload Upload,
+			// so load it explicitly within the same tx.
 			if err := db.RetryableComponentTransaction(p, ctx, func(tx *gorm.DB) *gorm.DB {
-				return tx.Preload("Upload").FirstOrCreate(pin, &models.Pin{
-					UploadID: pin.UploadID,
-					UserID:   pin.UserID,
-				})
+				if err := tx.Create(pin).Error; err != nil {
+					tx.AddError(err)
+					return tx
+				}
+				var upload models.Upload
+				if err := tx.First(&upload, pin.UploadID).Error; err != nil {
+					tx.AddError(err)
+					return tx
+				}
+				pin.Upload = upload
+				return tx
 			}); err != nil {
+				// Dialect-agnostic recovery: no driver-specific error codes; the failed tx
+				// already rolled back, so re-query outside it. An existing row satisfies the
+				// claim idempotently (winner created the protocol data), else propagate err.
+				var existing models.Pin
+				lookupErr := db.RetryableComponentTransaction(p, ctx, func(tx *gorm.DB) *gorm.DB {
+					return tx.Preload("Upload").First(&existing, &models.Pin{
+						UploadID: pin.UploadID,
+						UserID:   pin.UserID,
+					})
+				})
+				if lookupErr == nil {
+					p.Logger().Debug("pin already claimed; returning existing pin",
+						zap.Uint("upload_id", pin.UploadID),
+						zap.Uint("user_id", pin.UserID),
+						zap.Uint("pin_id", existing.ID))
+					*pin = existing
+					return pin, nil
+				}
 				return nil, err
 			}
 
@@ -408,7 +436,10 @@ func (p *PinServiceDefault) DeletePin(ctx context.Context, id uint) error {
 			}
 
 			err = db.RetryableComponentTransaction(p, ctx, func(tx *gorm.DB) *gorm.DB {
-				return tx.Delete(&models.Pin{}, id)
+				// Hard delete: the unique index on (upload_id, user_id) must stay
+				// correct across unpin/re-pin cycles, so a soft-deleted row would
+				// collide with a future pin for the same pair.
+				return tx.Unscoped().Delete(&models.Pin{}, id)
 			})
 
 			if err != nil {
