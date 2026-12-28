@@ -9,7 +9,8 @@ CREATE TABLE `renter_spaces`
     `user_id`           integer NOT NULL,
     `protocol`          text NOT NULL,
     `space_public_key`  text NOT NULL,
-    `space_key_seed`    text NOT NULL
+    `space_key_seed`    text NOT NULL,
+    `sync_cursor`       text
 );
 
 -- Uniqueness covers live rows only, matching GORM's deleted_at scoping.

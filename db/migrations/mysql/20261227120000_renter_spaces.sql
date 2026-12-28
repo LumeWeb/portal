@@ -11,6 +11,7 @@ CREATE TABLE `renter_spaces`
     `space_public_key`  varchar(64) NOT NULL,
     `space_key_seed`    varchar(64) NOT NULL,
     `is_active`         TINYINT GENERATED ALWAYS AS (IF(deleted_at IS NULL, 1, NULL)) VIRTUAL,
+    `sync_cursor`       longtext,
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_renter_spaces_user_protocol_active` (`user_id`, `protocol`, `is_active`),
     KEY `idx_renter_spaces_deleted_at` (`deleted_at`)

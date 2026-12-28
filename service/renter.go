@@ -62,6 +62,12 @@ type RenterService struct {
 	syncLoopCtx    context.Context
 	syncLoopCancel context.CancelFunc
 	syncLoopDone   chan struct{}
+
+	// Per-space sealed-data refresh loop: one persisted cursor per registry row, since the account
+	// feed cannot see events for space-resident objects.
+	spaceSyncLoopCtx    context.Context
+	spaceSyncLoopCancel context.CancelFunc
+	spaceSyncLoopDone   chan struct{}
 }
 
 // NewRenterService creates a new RenterService. The SDK, staging
@@ -221,6 +227,19 @@ func (r *RenterService) Init() error {
 			SDK:       r.sdk,
 		}
 		go indexd.SealedDataSyncLoop(r.syncLoopCtx, syncCfg, r.syncLoopDone)
+	}
+
+	// Start the per-space refresh loop under the same SDK gate and goroutine lifecycle as the account
+	// loop; idempotent, skipped when already running.
+	if r.sdkConfigured && r.spaceSyncLoopCancel == nil {
+		r.spaceSyncLoopCtx, r.spaceSyncLoopCancel = context.WithCancel(ctx.GetContext())
+		r.spaceSyncLoopDone = make(chan struct{})
+		spaceSyncCfg := indexd.SpaceSyncLoopCfg{
+			Component: r,
+			Logger:    r.Logger(),
+			SDK:       r.sdk,
+		}
+		go indexd.SpaceSealedDataSyncLoop(r.spaceSyncLoopCtx, spaceSyncCfg, r.spaceSyncLoopDone)
 	}
 
 	return nil
@@ -1271,7 +1290,33 @@ func (r *RenterService) Stop() error {
 			}
 		}
 	}
+	if r.spaceSyncLoopCancel != nil {
+		r.spaceSyncLoopCancel()
+		if r.spaceSyncLoopDone != nil {
+			select {
+			case <-r.spaceSyncLoopDone:
+			case <-time.After(10 * time.Second):
+				r.Logger().Warn("space sealed-data sync loop did not stop within timeout")
+			}
+		}
+	}
 	return nil
+}
+
+// SyncSpaceSealedData runs one pass over every registry row, syncing each space's feed into
+// renter_objects.sealed_data. Exposed for ops and tests; the background loop calls the same pass on
+// its interval.
+func (r *RenterService) SyncSpaceSealedData(ctx context.Context) error {
+	ctx, span := core.TraceMethod(ctx, "RenterService.SyncSpaceSealedData")
+	defer span.End()
+	if err := r.ensureSDK(); err != nil {
+		return err
+	}
+	return indexd.SyncSpaceSealedData(ctx, indexd.SpaceSyncLoopCfg{
+		Component: r,
+		Logger:    r.Logger(),
+		SDK:       r.sdk,
+	})
 }
 
 // findSiaObject queries the database for a RenterObject by protocol and object key.
