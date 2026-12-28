@@ -113,7 +113,7 @@ func TestPinService_DeletePinByHash(t *testing.T) {
 		mockHash := coreMocks.NewMockStorageHash(t)
 		mockHash.On("Multihash").Return(upload.Hash)
 
-		err = svc.DeletePinByHash(context.Background(), mockHash, pin.UserID)
+		err = svc.DeletePinByHash(context.Background(), "test", mockHash, pin.UserID)
 		require.NoError(tb, err)
 
 		var dbPin models.Pin
@@ -144,7 +144,7 @@ func TestPinService_UploadPinnedGlobal(t *testing.T) {
 		mockHash.On("String").Return(upload.Hash.String())
 		mockHash.EXPECT().Multihash().Return(upload.Hash)
 
-		uploadSvc.EXPECT().GetUpload(mock.Anything, mockHash).Return(upload, nil)
+		uploadSvc.EXPECT().GetUpload(mock.Anything, mock.Anything, mockHash).Return(upload, nil)
 
 		pinned, err := svc.UploadPinnedGlobal(context.Background(), mockHash)
 		require.NoError(tb, err)
@@ -182,7 +182,7 @@ func TestPinService_UploadPinnedByUser(t *testing.T) {
 
 		// Setup mock expectation for GetUpload
 		uploadService := coreTesting.GetMockUploadService(ctx)
-		uploadService.EXPECT().GetUpload(mock.Anything, mock.Anything).Return(upload, nil).Maybe()
+		uploadService.EXPECT().GetUpload(mock.Anything, mock.Anything, mock.Anything).Return(upload, nil).Maybe()
 
 		pinned, err := svc.UploadPinnedByUser(context.Background(), mockHash, userID)
 		require.NoError(tb, err)

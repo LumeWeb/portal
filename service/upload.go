@@ -44,6 +44,7 @@ func (m *UploadServiceDefault) SaveUpload(ctx context.Context, upload *models.Up
 		uploadMetrics.UploadDuration.WithLabelValues(uploadMetrics.LabelOpSave),
 		uploadMetrics.UploadFailed.WithLabelValues(uploadMetrics.LabelOpSave),
 		func() error {
+			created := false
 			err := db.RetryableComponentTransaction(m, ctx, func(tx *gorm.DB) *gorm.DB {
 				existingUpload := &models.Upload{
 					Hash:     upload.Hash,
@@ -61,21 +62,15 @@ func (m *UploadServiceDefault) SaveUpload(ctx context.Context, upload *models.Up
 
 				// If the record doesn't exist, create a new one
 				if errors.Is(err, gorm.ErrRecordNotFound) {
+					created = true
 					return tx.Create(upload)
 				}
 
-				// Update fields if they are different and not empty
-				if upload.UserID != 0 && upload.UserID != existingUpload.UserID {
-					existingUpload.UserID = upload.UserID
-				}
-				if upload.MimeType != "" && upload.MimeType != existingUpload.MimeType {
+				// Write-once provenance: on a (hash, protocol) match never overwrite UserID,
+				// UploaderIP or Size; fill MimeType only when empty. Provenance remains
+				// answerable via models.Request + the usage-event ledger.
+				if existingUpload.MimeType == "" && upload.MimeType != "" {
 					existingUpload.MimeType = upload.MimeType
-				}
-				if upload.UploaderIP != "" && upload.UploaderIP != existingUpload.UploaderIP {
-					existingUpload.UploaderIP = upload.UploaderIP
-				}
-				if upload.Size != 0 && upload.Size != existingUpload.Size {
-					existingUpload.Size = upload.Size
 				}
 
 				save := tx.Save(existingUpload)
@@ -87,20 +82,40 @@ func (m *UploadServiceDefault) SaveUpload(ctx context.Context, upload *models.Up
 				return save
 			})
 
-			if err == nil {
-				uploadMetrics.UploadsSaved.WithLabelValues(uploadMetrics.LabelOpSave).Inc()
+			if err != nil {
+				if !created {
+					return err
+				}
+
+				// Race recovery for the create path only (no driver error codes): the unique
+				// index rejects a concurrent loser's insert; if the row exists now, return
+				// its ID with success. Other failures propagate untouched.
+				var winner models.Upload
+				lookupErr := db.RetryableComponentTransaction(m, ctx, func(tx *gorm.DB) *gorm.DB {
+					return tx.Model(&models.Upload{}).
+						Where(&models.Upload{Hash: upload.Hash, Protocol: upload.Protocol}).
+						First(&winner)
+				})
+				if lookupErr == nil {
+					upload.ID = winner.ID
+					return nil
+				}
+				return err
 			}
+
+			uploadMetrics.UploadsSaved.WithLabelValues(uploadMetrics.LabelOpSave).Inc()
 			return err
 		},
 	)
 }
 
-func (m *UploadServiceDefault) GetUpload(ctx context.Context, objectHash core.StorageHash) (*models.Upload, error) {
+func (m *UploadServiceDefault) GetUpload(ctx context.Context, protocol string, objectHash core.StorageHash) (*models.Upload, error) {
 	ctx, span := core.TraceMethod(ctx, "UploadServiceDefault.GetUpload")
 	defer span.End()
 
 	var upload models.Upload
 	upload.Hash = objectHash.Multihash()
+	upload.Protocol = protocol
 
 	if upload.Hash == nil || len(upload.Hash) == 0 {
 		return nil, gorm.ErrRecordNotFound
@@ -125,27 +140,50 @@ func (m *UploadServiceDefault) GetUpload(ctx context.Context, objectHash core.St
 	return result, err
 }
 
-func (m *UploadServiceDefault) DeleteUpload(ctx context.Context, objectHash core.StorageHash) error {
+func (m *UploadServiceDefault) DeleteUpload(ctx context.Context, protocol string, objectHash core.StorageHash) error {
 	ctx, span := core.TraceMethod(ctx, "UploadServiceDefault.DeleteUpload")
 	defer span.End()
 
 	var upload models.Upload
 	upload.Hash = objectHash.Multihash()
+	upload.Protocol = protocol
+
+	if upload.Hash == nil || len(upload.Hash) == 0 {
+		return gorm.ErrRecordNotFound
+	}
 
 	return core.MetricTrack(
 		uploadMetrics.UploadDuration.WithLabelValues(uploadMetrics.LabelOpDelete),
 		uploadMetrics.UploadFailed.WithLabelValues(uploadMetrics.LabelOpDelete),
 		func() error {
+			// Count remaining pins and delete in a single transaction so the
+			// reference check and the delete are atomic.
+			var stillReferenced bool
 			if err := db.RetryableComponentTransaction(m, ctx, func(tx *gorm.DB) *gorm.DB {
-				return tx.Model(&upload).Where(&upload).First(&upload)
+				if err := tx.Model(&models.Upload{}).Where(&upload).First(&upload).Error; err != nil {
+					_ = tx.AddError(err)
+					return tx
+				}
+
+				var pinCount int64
+				if err := tx.Model(&models.Pin{}).Where("upload_id = ?", upload.ID).Count(&pinCount).Error; err != nil {
+					_ = tx.AddError(err)
+					return tx
+				}
+
+				if pinCount > 0 {
+					// Refuse the delete; surface the typed error after the transaction.
+					stillReferenced = true
+					return tx
+				}
+
+				return tx.Delete(&upload)
 			}); err != nil {
 				return err
 			}
 
-			if err := db.RetryableComponentTransaction(m, ctx, func(tx *gorm.DB) *gorm.DB {
-				return tx.Delete(&upload)
-			}); err != nil {
-				return err
+			if stillReferenced {
+				return core.NewAccountError(core.ErrKeyUploadStillReferenced, nil)
 			}
 
 			uploadMetrics.UploadsDeleted.WithLabelValues(uploadMetrics.LabelOpDelete).Inc()

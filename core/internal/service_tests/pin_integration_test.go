@@ -151,7 +151,7 @@ func TestPinService_DeletePinByHash_Integration(t *testing.T) {
 		require.NoError(tb, err)
 
 		// 3. Delete the pin by hash
-		err = pinService.DeletePinByHash(context.Background(), &testStorageHash{mh: upload.Hash, hash: testData}, pin.UserID)
+		err = pinService.DeletePinByHash(context.Background(), protocol, &testStorageHash{mh: upload.Hash, hash: testData}, pin.UserID)
 		require.NoError(tb, err)
 
 		// 4. Verify the pin is deleted
@@ -262,6 +262,80 @@ func TestPinService_UploadPinnedByUser_Integration(t *testing.T) {
 		require.NoError(tb, err)
 		assert.False(tb, pinned)
 
+	},
+		coreTesting.WithServiceFactory(core.USER_SERVICE, service.NewUserService),
+		coreTesting.WithServiceFactory(core.UPLOAD_SERVICE, service.NewMetadataService),
+		coreTesting.WithServiceFactory(core.PIN_SERVICE, service.NewPinService))
+}
+
+// TestPinService_PinByHash_ProtocolScoped verifies that pin hash operations
+// resolve the upload via (protocol, hash): the same hash under two protocols
+// pins the distinct upload belonging to that protocol.
+func TestPinService_PinByHash_ProtocolScoped(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		pinService := core.GetService[core.PinService](ctx, core.PIN_SERVICE)
+		require.NotNil(tb, pinService)
+		uploadService := core.GetService[core.UploadService](ctx, core.UPLOAD_SERVICE)
+		require.NotNil(tb, uploadService)
+
+		protocolA := "hashops_protocol_a"
+		protocolB := "hashops_protocol_b"
+		core.RegisterProtocol(protocolA, coreTesting.NewMockProtocol(t, protocolA))
+		core.RegisterProtocol(protocolB, coreTesting.NewMockProtocol(t, protocolB))
+
+		testData := []byte("shared_bytes_for_hash_ops")
+		mh, err := multihash.Sum(testData, multihash.SHA2_256, -1)
+		require.NoError(tb, err)
+		hash := &testStorageHash{hash: testData, mh: mh}
+
+		require.NoError(tb, uploadService.SaveUpload(context.Background(), &models.Upload{
+			Hash:     mh,
+			Protocol: protocolA,
+			UserID:   1,
+		}))
+		require.NoError(tb, uploadService.SaveUpload(context.Background(), &models.Upload{
+			Hash:     mh,
+			Protocol: protocolB,
+			UserID:   2,
+		}))
+
+		// Pin by hash under protocol B must reference the protocol-B upload.
+		require.NoError(tb, pinService.PinByHash(context.Background(), protocolB, hash, 3, nil))
+
+		var pin models.Pin
+		require.NoError(tb, ctx.DB().Where("user_id = ?", 3).First(&pin).Error)
+
+		var uploadB models.Upload
+		require.NoError(tb, ctx.DB().First(&uploadB, &models.Upload{Protocol: protocolB}).Error)
+		assert.Equal(tb, uploadB.ID, pin.UploadID)
+
+		// Pin by hash under protocol A references the protocol-A upload.
+		require.NoError(tb, pinService.PinByHash(context.Background(), protocolA, hash, 4, nil))
+
+		var pinA models.Pin
+		require.NoError(tb, ctx.DB().Where("user_id = ?", 4).First(&pinA).Error)
+
+		var uploadA models.Upload
+		require.NoError(tb, ctx.DB().First(&uploadA, &models.Upload{Protocol: protocolA}).Error)
+		assert.Equal(tb, uploadA.ID, pinA.UploadID)
+		assert.NotEqual(tb, pinA.UploadID, pin.UploadID)
+
+		// GetPinByHash resolves within the given protocol only.
+		found, err := pinService.GetPinByHash(context.Background(), protocolB, hash, 3)
+		require.NoError(tb, err)
+		assert.Equal(tb, pin.ID, found.ID)
+
+		_, err = pinService.GetPinByHash(context.Background(), protocolA, hash, 3)
+		assert.ErrorIs(tb, err, gorm.ErrRecordNotFound)
+
+		// DeletePinByHash removes only the pin in the given protocol scope.
+		require.NoError(tb, pinService.DeletePinByHash(context.Background(), protocolB, hash, 3))
+
+		var gone models.Pin
+		assert.ErrorIs(tb, ctx.DB().First(&gone, pin.ID).Error, gorm.ErrRecordNotFound)
+
+		var stillThere models.Pin
+		require.NoError(tb, ctx.DB().First(&stillThere, pinA.ID).Error)
 	},
 		coreTesting.WithServiceFactory(core.USER_SERVICE, service.NewUserService),
 		coreTesting.WithServiceFactory(core.UPLOAD_SERVICE, service.NewMetadataService),

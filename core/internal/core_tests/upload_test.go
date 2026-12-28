@@ -25,8 +25,8 @@ func TestUploadServiceInterface(t *testing.T) {
 		hash := mocks.NewMockStorageHash(t)
 		hash.On("String").Return("mock-hash")
 		expectedUpload := &models.Upload{}
-		mockService.On("GetUpload", mock.Anything, hash).Return(expectedUpload, nil).Once()
-		upload, err := mockService.GetUpload(context.Background(), hash)
+		mockService.On("GetUpload", mock.Anything, "test-protocol", hash).Return(expectedUpload, nil).Once()
+		upload, err := mockService.GetUpload(context.Background(), "test-protocol", hash)
 		assert.NoError(t, err)
 		assert.Equal(t, expectedUpload, upload)
 		mockService.AssertExpectations(t)
@@ -36,8 +36,8 @@ func TestUploadServiceInterface(t *testing.T) {
 	t.Run("DeleteUpload", func(t *testing.T) {
 		hash := mocks.NewMockStorageHash(t)
 		hash.On("String").Return("mock-hash")
-		mockService.On("DeleteUpload", mock.Anything, hash).Return(nil).Once()
-		err := mockService.DeleteUpload(context.Background(), hash)
+		mockService.On("DeleteUpload", mock.Anything, "test-protocol", hash).Return(nil).Once()
+		err := mockService.DeleteUpload(context.Background(), "test-protocol", hash)
 		assert.NoError(t, err)
 		mockService.AssertExpectations(t)
 		hash.AssertExpectations(t)

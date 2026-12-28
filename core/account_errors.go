@@ -66,6 +66,9 @@ const (
 	ErrKeyPinDeleteFailed     ErrorType = "ErrPinDeleteFailed"
 	ErrKeyPinsRetrievalFailed ErrorType = "ErrPinsRetrievalFailed"
 
+	// Upload lifecycle errors
+	ErrKeyUploadStillReferenced ErrorType = "ErrUploadStillReferenced"
+
 	// General errors
 	ErrKeyDatabaseOperationFailed ErrorType = "ErrDatabaseOperationFailed"
 
@@ -240,6 +243,12 @@ var defaultAccountErrorMessages = map[ErrorType]ErrorDefinition{
 		Message: "Failed to retrieve pins.",
 	},
 
+	// Upload lifecycle errors
+	ErrKeyUploadStillReferenced: {
+		Key:     ErrKeyUploadStillReferenced,
+		Message: "Upload is still referenced by one or more pins and cannot be deleted.",
+	},
+
 	// General errors
 	ErrKeyDatabaseOperationFailed: {
 		Key:     ErrKeyDatabaseOperationFailed,
@@ -319,6 +328,9 @@ var (
 		ErrKeyPinAddFailed:        http.StatusInternalServerError,
 		ErrKeyPinDeleteFailed:     http.StatusInternalServerError,
 		ErrKeyPinsRetrievalFailed: http.StatusInternalServerError,
+
+		// Upload lifecycle errors
+		ErrKeyUploadStillReferenced: http.StatusConflict,
 
 		// General errors
 		ErrKeyDatabaseOperationFailed: http.StatusInternalServerError,

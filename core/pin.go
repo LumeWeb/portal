@@ -32,14 +32,14 @@ type PinService interface {
 	// AllAccountPins retrieves all pins (uploads) for the given user ID.
 	AllAccountPins(ctx context.Context, id uint) ([]*models.Pin, error)
 
-	// DeletePinByHash deletes the pin associated with the given hash and user ID.
-	DeletePinByHash(ctx context.Context, hash StorageHash, userId uint) error
+	// DeletePinByHash deletes the pin associated with the given (protocol, hash) and user ID.
+	DeletePinByHash(ctx context.Context, protocol string, hash StorageHash, userId uint) error
 
-	// GetPinByHash retrieves the pin associated with the given hash and user ID.
-	GetPinByHash(ctx context.Context, hash StorageHash, userId uint) (*models.Pin, error)
+	// GetPinByHash retrieves the pin associated with the given (protocol, hash) and user ID.
+	GetPinByHash(ctx context.Context, protocol string, hash StorageHash, userId uint) (*models.Pin, error)
 
-	// PinByHash creates a new pin for the given hash and user ID if it doesn't exist.
-	PinByHash(ctx context.Context, hash StorageHash, userId uint, protocolData any) error
+	// PinByHash creates a new pin for the given (protocol, hash) and user ID if it doesn't exist.
+	PinByHash(ctx context.Context, protocol string, hash StorageHash, userId uint, protocolData any) error
 
 	// PinByID creates a new pin for the given upload ID and user ID if it doesn't exist.
 	PinByID(ctx context.Context, uploadId uint, userId uint, protocolData any) error
@@ -70,6 +70,11 @@ type PinService interface {
 
 	// DeletePin deletes a pin and its associated protocol data by ID
 	DeletePin(ctx context.Context, id uint) error
+
+	// ReleaseUpload performs reference-aware reclaim: it counts the remaining pins and,
+	// only when none remain, deletes the upload record and its artifact. A missing row
+	// or remaining pins are no-op successes, so concurrent last-unpins settle safely.
+	ReleaseUpload(ctx context.Context, uploadID uint) error
 
 	// QueryPin queries for a pin based on the provided query and filter
 	QueryPin(ctx context.Context, query interface{}, filter PinFilter) (*models.Pin, error)
