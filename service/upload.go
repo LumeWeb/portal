@@ -44,6 +44,7 @@ func (m *UploadServiceDefault) SaveUpload(ctx context.Context, upload *models.Up
 		uploadMetrics.UploadDuration.WithLabelValues(uploadMetrics.LabelOpSave),
 		uploadMetrics.UploadFailed.WithLabelValues(uploadMetrics.LabelOpSave),
 		func() error {
+			created := false
 			err := db.RetryableComponentTransaction(m, ctx, func(tx *gorm.DB) *gorm.DB {
 				existingUpload := &models.Upload{
 					Hash:     upload.Hash,
@@ -61,6 +62,7 @@ func (m *UploadServiceDefault) SaveUpload(ctx context.Context, upload *models.Up
 
 				// If the record doesn't exist, create a new one
 				if errors.Is(err, gorm.ErrRecordNotFound) {
+					created = true
 					return tx.Create(upload)
 				}
 
@@ -81,9 +83,13 @@ func (m *UploadServiceDefault) SaveUpload(ctx context.Context, upload *models.Up
 			})
 
 			if err != nil {
-				// Race recovery, mirroring CreatePin (no driver error codes): the unique
+				if !created {
+					return err
+				}
+
+				// Race recovery for the create path only (no driver error codes): the unique
 				// index rejects a concurrent loser's insert; if the row exists now, return
-				// its ID with success, leaving the winner's provenance untouched.
+				// its ID with success. Other failures propagate untouched.
 				var winner models.Upload
 				lookupErr := db.RetryableComponentTransaction(m, ctx, func(tx *gorm.DB) *gorm.DB {
 					return tx.Model(&models.Upload{}).
