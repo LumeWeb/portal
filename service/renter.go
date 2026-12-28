@@ -675,12 +675,11 @@ func (r *RenterService) UploadObjectMultipart(ctx context.Context, params *core.
 		return core.ErrUploadUserRequired
 	}
 
+	// A row for this key suppresses the space upload; returning nil would report
+	// success with nothing stored in the caller's space. Route by reference:
+	// ImportObjectToSpace pins the sealed record and skips if already present.
 	if r.objectAlreadyUploaded(ctx, bucket, fileName) {
-		r.Logger().Debug("object already uploaded, skipping multipart upload",
-			zap.String("bucket", bucket),
-			zap.String("objectKey", fileName),
-		)
-		return nil
+		return r.ImportObjectToSpace(ctx, params.UserID, bucket, []byte(fileName))
 	}
 
 	space, err := r.EnsureSpace(ctx, params.UserID, bucket)
