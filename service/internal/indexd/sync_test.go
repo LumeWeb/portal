@@ -42,6 +42,14 @@ func (m *syncStubSDK) DeleteObject(ctx context.Context, key [32]byte) error {
 	return nil
 }
 
+func (m *syncStubSDK) CreateSpace(ctx context.Context, name string, metadata []byte) ([32]byte, [32]byte, error) {
+	return [32]byte{}, [32]byte{}, errors.New("unused")
+}
+
+func (m *syncStubSDK) SharedSpace(ctx context.Context, seed [32]byte) (SpaceHandle, error) {
+	return nil, errors.New("unused")
+}
+
 func (m *syncStubSDK) SealObject(obj *sdk.Object) (sdk.SealedObject, error) {
 	m.sealCalls++
 	if m.sealErrOnCall > 0 && m.sealCalls == m.sealErrOnCall {

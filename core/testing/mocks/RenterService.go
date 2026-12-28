@@ -1114,3 +1114,77 @@ func (_c *MockRenterService_UploadObjectMultipart_Call) RunAndReturn(run func(ct
 	_c.Call.Return(run)
 	return _c
 }
+
+// EnsureSpace provides a mock function for the type MockRenterService
+func (_mock *MockRenterService) EnsureSpace(ctx context.Context, userID uint, protocol string) (*models.RenterSpace, error) {
+	ret := _mock.Called(ctx, userID, protocol)
+
+	if len(ret) == 0 {
+		panic("no return value specified for EnsureSpace")
+	}
+
+	var r0 *models.RenterSpace
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, uint, string) (*models.RenterSpace, error)); ok {
+		return returnFunc(ctx, userID, protocol)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, uint, string) *models.RenterSpace); ok {
+		r0 = returnFunc(ctx, userID, protocol)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*models.RenterSpace)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, uint, string) error); ok {
+		r1 = returnFunc(ctx, userID, protocol)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockRenterService_EnsureSpace_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'EnsureSpace'
+type MockRenterService_EnsureSpace_Call struct {
+	*mock.Call
+}
+
+// EnsureSpace is a helper method to define mock.On call
+//   - ctx context.Context
+//   - userID uint
+//   - protocol string
+func (_e *MockRenterService_Expecter) EnsureSpace(ctx any, userID any, protocol any) *MockRenterService_EnsureSpace_Call {
+	return &MockRenterService_EnsureSpace_Call{Call: _e.mock.On("EnsureSpace", ctx, userID, protocol)}
+}
+
+func (_c *MockRenterService_EnsureSpace_Call) Run(run func(ctx context.Context, userID uint, protocol string)) *MockRenterService_EnsureSpace_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 uint
+		if args[1] != nil {
+			arg1 = args[1].(uint)
+		}
+		var arg2 string
+		if args[2] != nil {
+			arg2 = args[2].(string)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+		)
+	})
+	return _c
+}
+
+func (_c *MockRenterService_EnsureSpace_Call) Return(spaceRegistry *models.RenterSpace, err error) *MockRenterService_EnsureSpace_Call {
+	_c.Call.Return(spaceRegistry, err)
+	return _c
+}
+
+func (_c *MockRenterService_EnsureSpace_Call) RunAndReturn(run func(ctx context.Context, userID uint, protocol string) (*models.RenterSpace, error)) *MockRenterService_EnsureSpace_Call {
+	_c.Call.Return(run)
+	return _c
+}

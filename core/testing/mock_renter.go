@@ -20,10 +20,10 @@ var _ core.RenterService = (*MockRenterService)(nil)
 
 // MockRenterService provides a higher-level abstraction for mocking the RenterService.
 type MockRenterService struct {
-	uploaded map[string][]byte // bucket/filename -> data
-	buckets  map[string]bool   // track created buckets
-	mu       sync.RWMutex
-	t        testing.TB
+	uploaded         map[string][]byte // bucket/filename -> data
+	buckets          map[string]bool   // track created buckets
+	mu               sync.RWMutex
+	t                testing.TB
 	componentConfig  config.Manager
 	componentContext core.Context
 	componentLogger  *core.Logger
@@ -247,4 +247,11 @@ func (h *MockRenterService) DB() *gorm.DB {
 // SetDB implements core.Component
 func (h *MockRenterService) SetDB(db *gorm.DB) {
 	h.componentDB = db
+}
+
+// EnsureSpace mocks the EnsureSpace method. The mock has no shared-space
+// backing, so it reports unimplemented; tests that need space behavior use the
+// real RenterService with a mocked indexd.SDK instead.
+func (h *MockRenterService) EnsureSpace(_ context.Context, _ uint, _ string) (*models.RenterSpace, error) {
+	return nil, fmt.Errorf("EnsureSpace is not implemented on the mock RenterService")
 }

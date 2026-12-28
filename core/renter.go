@@ -19,6 +19,13 @@ type MultipartUploadParams struct {
 	FileName      string
 	Size          uint64
 	Hash          []byte // multihash bytes for dedup lookup
+	// Space targets the upload at a user's shared space (indexd spaces). When
+	// nil, the legacy account path is used and must remain byte-identical.
+	// When set, the packed upload and pin go through the fork's SharedSpace
+	// handle for this space (space-key sealing is handled inside the fork
+	// bindings, not re-implemented here). SpaceKeySeed must hold the 32-byte
+	// hex-encoded seed of the space registered in RenterSpace.
+	Space *models.RenterSpace
 }
 
 // DownloadRange specifies a byte range for partial object downloads.
@@ -36,11 +43,11 @@ type DownloadOptions struct {
 
 // ObjectMetadata represents metadata for a stored object.
 type ObjectMetadata struct {
-	Bucket   string
-	Key      string
-	Size     int64
-	ETag     string
-	ModTime  time.Time
+	Bucket  string
+	Key     string
+	Size    int64
+	ETag    string
+	ModTime time.Time
 }
 
 type RenterHostFilterMode string
@@ -82,6 +89,10 @@ type RenterService interface {
 	DeleteObjectMetadata(ctx context.Context, bucket string, fileName string) error
 	UploadExists(ctx context.Context, bucket string, fileName string) (bool, *models.RenterObject, error)
 	UploadObjectMultipart(ctx context.Context, params *MultipartUploadParams) error
+	// EnsureSpace returns the user's shared space for protocol, provisioning it
+	// on the indexer and persisting a RenterSpace row when absent. Idempotent, with
+	// concurrent first calls settling on one row via (user_id, protocol).
+	EnsureSpace(ctx context.Context, userID uint, protocol string) (*models.RenterSpace, error)
 	DeleteObject(ctx context.Context, bucket string, fileName string) error
 	SlabSize(ctx context.Context) (uint64, error)
 	SharedObject(ctx context.Context, bucket string, fileName string) (*SharedObject, *models.RenterObject, error)

@@ -55,6 +55,41 @@ type MockRenterSDK struct {
 	SealErr              error
 	ObjectEventsResult   []sdk.ObjectEvent
 	ObjectEventsErr      error
+
+	CreateSpaceCalls    int
+	LastSpaceName       string
+	LastSpaceMetadata   []byte
+	CreateSpaceErr      error
+	CreatedPublicKey    [32]byte // returned as the space public key
+	CreatedSeed         [32]byte // returned as the space key seed
+	CreateSpaceHook     func(name string, metadata []byte) // called on each CreateSpace (for race simulation)
+	SharedSpaceErr      error
+	SharedSpaceSeeds    [][32]byte // seeds SharedSpace was called with
+	SpaceHandle         *MockSpaceHandle // returned by SharedSpace; lazily created when nil
+}
+
+func (m *MockRenterSDK) CreateSpace(_ context.Context, name string, metadata []byte) ([32]byte, [32]byte, error) {
+	m.CreateSpaceCalls++
+	m.LastSpaceName = name
+	m.LastSpaceMetadata = metadata
+	if m.CreateSpaceHook != nil {
+		m.CreateSpaceHook(name, metadata)
+	}
+	if m.CreateSpaceErr != nil {
+		return [32]byte{}, [32]byte{}, m.CreateSpaceErr
+	}
+	return m.CreatedPublicKey, m.CreatedSeed, nil
+}
+
+func (m *MockRenterSDK) SharedSpace(_ context.Context, seed [32]byte) (indexd.SpaceHandle, error) {
+	m.SharedSpaceSeeds = append(m.SharedSpaceSeeds, seed)
+	if m.SharedSpaceErr != nil {
+		return nil, m.SharedSpaceErr
+	}
+	if m.SpaceHandle == nil {
+		m.SpaceHandle = &MockSpaceHandle{}
+	}
+	return m.SpaceHandle, nil
 }
 
 func (m *MockRenterSDK) UploadPacked(_ context.Context, opts ...sdk.UploadOption) (indexd.PackedUploader, error) {
@@ -158,6 +193,76 @@ func (m *MockRenterPackedUpload) Finalize(_ context.Context) ([]*sdk.Object, err
 func (m *MockRenterPackedUpload) Close() error {
 	m.Closed = true
 	return nil
+}
+
+// MockSpaceHandle is a hand-written mock of indexd.SpaceHandle for space
+// destination tests. It mirrors the MockRenterSDK conventions: recorded calls,
+// injectable errors, and canned results.
+type MockSpaceHandle struct {
+	Upload        *MockRenterPackedUpload // packed upload into the space; lazily created when nil
+	UploadErr     error
+	UploadOpts    []sdk.UploadOption
+	PinErr        error
+	PinnedObjs    []*sdk.Object
+	DeletedIDs    []types.Hash256
+	DeleteErr     error
+	Objects       map[types.Hash256]*sdk.Object // returned by Object(id)
+	ObjectErr     error
+	DownloadData  []byte
+	DownloadErr   error
+	EventsResult  []sdk.ObjectEvent
+	EventsErr     error
+	EventsCursor  sdk.EventCursor // last cursor passed to ObjectEvents
+	EventsLimit   int
+}
+
+func (m *MockSpaceHandle) UploadPacked(_ context.Context, opts ...sdk.UploadOption) (indexd.PackedUploader, error) {
+	m.UploadOpts = opts
+	if m.UploadErr != nil {
+		return nil, m.UploadErr
+	}
+	if m.Upload == nil {
+		m.Upload = &MockRenterPackedUpload{}
+	}
+	return m.Upload, nil
+}
+
+func (m *MockSpaceHandle) PinObject(_ context.Context, obj *sdk.Object) error {
+	m.PinnedObjs = append(m.PinnedObjs, obj)
+	if m.Objects != nil && m.Objects[obj.ID()] == nil {
+		m.Objects[obj.ID()] = obj
+	}
+	return m.PinErr
+}
+
+func (m *MockSpaceHandle) Download(_ context.Context, _ *sdk.Object, _ ...sdk.DownloadOption) (io.ReadCloser, error) {
+	if m.DownloadErr != nil {
+		return nil, m.DownloadErr
+	}
+	return io.NopCloser(bytes.NewReader(m.DownloadData)), nil
+}
+
+func (m *MockSpaceHandle) Object(_ context.Context, id types.Hash256) (*sdk.Object, error) {
+	if m.ObjectErr != nil {
+		return nil, m.ObjectErr
+	}
+	obj, ok := m.Objects[id]
+	if !ok {
+		return nil, fmt.Errorf("object %s not found in space", id)
+	}
+	return obj, nil
+}
+
+func (m *MockSpaceHandle) DeleteObject(_ context.Context, id types.Hash256) error {
+	m.DeletedIDs = append(m.DeletedIDs, id)
+	delete(m.Objects, id)
+	return m.DeleteErr
+}
+
+func (m *MockSpaceHandle) ObjectEvents(_ context.Context, after sdk.EventCursor, limit int) ([]sdk.ObjectEvent, error) {
+	m.EventsCursor = after
+	m.EventsLimit = limit
+	return m.EventsResult, m.EventsErr
 }
 
 // MockStagingBackend is an in-memory indexd.StagingBackend for tests.

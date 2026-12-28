@@ -310,11 +310,122 @@ func (r *RenterService) objectAlreadyUploaded(ctx context.Context, bucket, fileN
 	return existing.Status != models.RenterObjectStatusDeleting
 }
 
-// pinAndStore pins a finalized SDK object, seals it, and persists a
-// RenterObject row. On any failure after pinning, the SDK object is deleted
-// to prevent orphans. Called by both uploadDirect and UploadObjectMultipart.
+// spaceMetadata is the metadata blob persisted with every shared space on the
+// indexer. It is built only from EnsureSpace's validated arguments, so Protocol
+// is always present; Version keeps later blob shapes distinguishable.
+type spaceMetadata struct {
+	Version  int    `json:"v"`
+	Protocol string `json:"protocol"`
+}
+
+// spaceMetadataVersion is the blob shape written at provisioning.
+const spaceMetadataVersion = 1
+
+// EnsureSpace returns the user's shared space for protocol, provisioning it on the
+// indexer when absent. UNIQUE(user_id, protocol) settles races: the loser re-fetches
+// the winner's row. Identity lives in this row and the key; the indexer sees a label.
+func (r *RenterService) EnsureSpace(ctx context.Context, userID uint, protocol string) (*models.RenterSpace, error) {
+	ctx, span := core.TraceMethod(ctx, "RenterService.EnsureSpace")
+	defer span.End()
+	span.SetAttributes(
+		attribute.Int64("renter.userID", int64(userID)),
+		attribute.String("renter.protocol", protocol),
+	)
+	if err := r.ensureSDK(); err != nil {
+		return nil, err
+	}
+
+	var existing models.RenterSpace
+	err := db.RetryableComponentLock(r, func(db *gorm.DB) *gorm.DB {
+		return db.WithContext(ctx).Where("user_id = ? AND protocol = ?", userID, protocol).First(&existing)
+	})
+	if err == nil {
+		return &existing, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, fmt.Errorf("failed to look up space registry: %w", err)
+	}
+
+	metadata, err := json.Marshal(spaceMetadata{Version: spaceMetadataVersion, Protocol: protocol})
+	if err != nil {
+		return nil, fmt.Errorf("failed to encode space metadata: %w", err)
+	}
+
+	publicKey, seed, err := r.sdk.CreateSpace(ctx, protocol, metadata)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create space on indexer: %w", err)
+	}
+
+	row := models.RenterSpace{
+		UserID:         userID,
+		Protocol:       protocol,
+		SpacePublicKey: hex.EncodeToString(publicKey[:]),
+		SpaceKeySeed:   hex.EncodeToString(seed[:]),
+	}
+	err = db.RetryableComponentLock(r, func(db *gorm.DB) *gorm.DB {
+		return db.WithContext(ctx).Create(&row)
+	})
+	if err != nil {
+		if db.IsDuplicateKeyError(err) {
+			// Lost the unique (user_id, protocol) insert race: return the
+			// winner's row. The space just created on the indexer is orphaned
+			// — the SDK interface has no DeleteSpace — so log it for cleanup.
+			r.Logger().Warn("concurrent EnsureSpace won the registry race; orphaned space left on indexer",
+				zap.Int64("userID", int64(userID)),
+				zap.String("protocol", protocol),
+			)
+			var winner models.RenterSpace
+			if refetchErr := db.RetryableComponentLock(r, func(db *gorm.DB) *gorm.DB {
+				return db.WithContext(ctx).Where("user_id = ? AND protocol = ?", userID, protocol).First(&winner)
+			}); refetchErr != nil {
+				return nil, fmt.Errorf("duplicate space registry row vanished on re-fetch: %w", refetchErr)
+			}
+			return &winner, nil
+		}
+		return nil, fmt.Errorf("failed to persist space registry: %w", err)
+	}
+
+	r.Logger().Info("created shared space",
+		zap.Int64("userID", int64(userID)),
+		zap.String("protocol", protocol),
+		zap.String("spacePublicKey", row.SpacePublicKey),
+	)
+	return &row, nil
+}
+
+// decodeSpaceSeed hex-decodes a RenterSpace key seed into the 32 bytes
+// the fork's SpaceKey takes.
+func decodeSpaceSeed(space *models.RenterSpace) ([32]byte, error) {
+	var seed [32]byte
+	raw, err := hex.DecodeString(space.SpaceKeySeed)
+	if err != nil {
+		return seed, fmt.Errorf("invalid space key seed in registry: %w", err)
+	}
+	if len(raw) != 32 {
+		return seed, fmt.Errorf("space key seed must be 32 bytes, got %d", len(raw))
+	}
+	copy(seed[:], raw)
+	return seed, nil
+}
+
+// pinAndStore pins a finalized SDK object through the account SDK (legacy path),
+// seals it, and persists a RenterObject row. On any failure after pinning, the
+// SDK object is deleted to prevent orphans.
 func (r *RenterService) pinAndStore(ctx context.Context, obj *sdk.Object, bucket, fileName string, hash []byte, size int64) error {
-	ctx, span := core.TraceMethod(ctx, "RenterService.pinAndStore")
+	return r.pinAndStoreVia(ctx, obj, bucket, fileName, hash, size,
+		func(ctx context.Context, o *sdk.Object) error { return r.sdk.PinObject(ctx, o) },
+		func(ctx context.Context, id types.Hash256) error { return r.sdk.DeleteObject(ctx, id) },
+	)
+}
+
+// pinAndStoreVia is pinAndStore parameterized by destination: account SDK for the
+// legacy path (params.Space == nil), the space handle otherwise. Metadata embedding,
+// sealing, marshalling, row creation and orphan cleanup stay identical to legacy.
+func (r *RenterService) pinAndStoreVia(ctx context.Context, obj *sdk.Object, bucket, fileName string, hash []byte, size int64,
+	pin func(context.Context, *sdk.Object) error,
+	cleanup func(context.Context, types.Hash256) error,
+) error {
+	ctx, span := core.TraceMethod(ctx, "RenterService.pinAndStoreVia")
 	defer span.End()
 	span.SetAttributes(
 		attribute.String("renter.bucket", bucket),
@@ -328,8 +439,8 @@ func (r *RenterService) pinAndStore(ctx context.Context, obj *sdk.Object, bucket
 		return fmt.Errorf("failed to set object metadata: %w", err)
 	}
 
-	if err := r.sdk.PinObject(ctx, objMeta); err != nil {
-		if delErr := r.sdk.DeleteObject(ctx, obj.ID()); delErr != nil {
+	if err := pin(ctx, objMeta); err != nil {
+		if delErr := cleanup(ctx, obj.ID()); delErr != nil {
 			r.Logger().Error("failed to cleanup finalized object after pin failure",
 				zap.String("siaObjectID", obj.ID().String()), zap.Error(delErr))
 		}
@@ -338,7 +449,7 @@ func (r *RenterService) pinAndStore(ctx context.Context, obj *sdk.Object, bucket
 
 	sealed, err := r.sdk.SealObject(objMeta)
 	if err != nil {
-		if delErr := r.sdk.DeleteObject(ctx, obj.ID()); delErr != nil {
+		if delErr := cleanup(ctx, obj.ID()); delErr != nil {
 			r.Logger().Error("failed to cleanup pinned object after seal failure",
 				zap.String("siaObjectID", obj.ID().String()), zap.Error(delErr))
 		}
@@ -346,7 +457,7 @@ func (r *RenterService) pinAndStore(ctx context.Context, obj *sdk.Object, bucket
 	}
 	sealedJSON, err := json.Marshal(sealed)
 	if err != nil {
-		if delErr := r.sdk.DeleteObject(ctx, obj.ID()); delErr != nil {
+		if delErr := cleanup(ctx, obj.ID()); delErr != nil {
 			r.Logger().Error("failed to cleanup pinned object after marshal failure",
 				zap.String("siaObjectID", obj.ID().String()), zap.Error(delErr))
 		}
@@ -367,7 +478,7 @@ func (r *RenterService) pinAndStore(ctx context.Context, obj *sdk.Object, bucket
 	if err := db.RetryableComponentLock(r, func(db *gorm.DB) *gorm.DB {
 		return db.WithContext(ctx).Create(&siaObj)
 	}); err != nil {
-		if delErr := r.sdk.DeleteObject(ctx, obj.ID()); delErr != nil {
+		if delErr := cleanup(ctx, obj.ID()); delErr != nil {
 			r.Logger().Error("failed to cleanup pinned object after DB error",
 				zap.String("siaObjectID", siaObjectID), zap.Error(delErr))
 		}
@@ -503,6 +614,14 @@ func (r *RenterService) UploadObjectMultipart(ctx context.Context, params *core.
 		return nil
 	}
 
+	// Space destination: route the packed upload and pin through the space
+	// handle instead of the account path. This bypasses the staging/packing
+	// loop entirely (the loop uploads via the account SDK, which would put the
+	// bytes in the wrong destination), so small objects go direct too.
+	if params.Space != nil {
+		return r.uploadToSpace(ctx, params)
+	}
+
 	// If the total size is below the slab threshold, stage it.
 	if size > 0 && size < r.slabSize {
 		reader, err := params.ReaderFactory(0, uint(size))
@@ -549,6 +668,65 @@ func (r *RenterService) UploadObjectMultipart(ctx context.Context, params *core.
 	}
 
 	return r.pinAndStore(ctx, objects[0], bucket, fileName, params.Hash, totalWritten)
+}
+
+// uploadToSpace streams params.ReaderFactory into params.Space via a packed upload on the
+// space handle, storing the renter_objects row like legacy. WARNING: sealing stays
+// account-key based, so legacy GetObject/DeleteObject cannot serve space objects yet.
+func (r *RenterService) uploadToSpace(ctx context.Context, params *core.MultipartUploadParams) error {
+	ctx, span := core.TraceMethod(ctx, "RenterService.uploadToSpace")
+	defer span.End()
+	span.SetAttributes(
+		attribute.String("renter.bucket", params.Bucket),
+		attribute.String("renter.objectKey", params.FileName),
+		attribute.Int64("renter.size", int64(params.Size)),
+	)
+
+	seed, err := decodeSpaceSeed(params.Space)
+	if err != nil {
+		return err
+	}
+	handle, err := r.sdk.SharedSpace(ctx, seed)
+	if err != nil {
+		return fmt.Errorf("failed to open space handle: %w", err)
+	}
+
+	// Same streaming contract as the legacy multipart path: one Add() call for
+	// the whole object; unknown size (<=0) passes max uint so the reader runs
+	// to EOF.
+	end := uint(params.Size)
+	if params.Size <= 0 {
+		end = ^uint(0)
+	}
+	reader, err := params.ReaderFactory(0, end)
+	if err != nil {
+		return fmt.Errorf("failed to create reader: %w", err)
+	}
+	defer reader.Close()
+
+	upload, err := handle.UploadPacked(ctx, r.uploadOpts...)
+	if err != nil {
+		return fmt.Errorf("failed to create space packed upload: %w", err)
+	}
+	defer upload.Close()
+
+	totalWritten, err := upload.Add(ctx, reader)
+	if err != nil {
+		return fmt.Errorf("failed to add object to space packed upload: %w", err)
+	}
+
+	objects, err := upload.Finalize(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to finalize space packed upload: %w", err)
+	}
+	if len(objects) == 0 {
+		return fmt.Errorf("space packed upload finalized with no objects")
+	}
+
+	return r.pinAndStoreVia(ctx, objects[0], params.Bucket, params.FileName, params.Hash, totalWritten,
+		func(ctx context.Context, o *sdk.Object) error { return handle.PinObject(ctx, o) },
+		func(ctx context.Context, id types.Hash256) error { return handle.DeleteObject(ctx, id) },
+	)
 }
 
 // GetObject retrieves an object from Sia or the staging backend, depending
