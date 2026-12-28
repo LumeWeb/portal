@@ -267,3 +267,20 @@ func (h *MockRenterService) SetDB(db *gorm.DB) {
 func (h *MockRenterService) EnsureSpace(_ context.Context, _ uint, _ string) (*models.RenterSpace, error) {
 	return nil, fmt.Errorf("EnsureSpace is not implemented on the mock RenterService")
 }
+
+// ObjectStored mocks the ObjectStored method against the mock's in-memory store.
+func (h *MockRenterService) ObjectStored(_ context.Context, protocol string, objectKey []byte) (bool, error) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+
+	key := fmt.Sprintf("%s/%s", protocol, string(objectKey))
+	_, exists := h.uploaded[key]
+	return exists, nil
+}
+
+// ImportObjectToSpace mocks the ImportObjectToSpace method. The mock has no
+// shared-space backing, so it reports unimplemented; tests that need space
+// behavior use the real RenterService with a mocked indexd.SDK instead.
+func (h *MockRenterService) ImportObjectToSpace(_ context.Context, _ uint, _ string, _ []byte) error {
+	return fmt.Errorf("ImportObjectToSpace is not implemented on the mock RenterService")
+}
