@@ -36,25 +36,31 @@ type RenterStagingBackend = indexd.StagingBackend
 
 // --- Mock implementations ---
 
+// errSealCallFailure lets a test fail one re-seal without making every SealObject call fail the
+// way SealErr does.
+var errSealCallFailure = errors.New("mock seal failure")
+
 // MockRenterSDK is a mock indexd.SDK for renter service tests.
 type MockRenterSDK struct {
-	Upload               *MockRenterPackedUpload
-	UploadErr            error
-	UploadOpts           []sdk.UploadOption
-	UploadFactory        func() *MockRenterPackedUpload // if set, UploadPacked calls this to create a fresh upload
-	PinErr               error
-	DeleteErr            error
-	PinnedObjs           []*sdk.Object
-	DeletedObjs          []types.Hash256
-	DownloadData         []byte
-	DownloadErr          error
-	DownloadOpts         []sdk.DownloadOption
-	UnsealObj            *sdk.Object
-	UnsealErr            error
-	SealObj              sdk.SealedObject
-	SealErr              error
-	ObjectEventsResult   []sdk.ObjectEvent
-	ObjectEventsErr      error
+	Upload             *MockRenterPackedUpload
+	UploadErr          error
+	UploadOpts         []sdk.UploadOption
+	UploadFactory      func() *MockRenterPackedUpload // if set, UploadPacked calls this to create a fresh upload
+	PinErr             error
+	DeleteErr          error
+	PinnedObjs         []*sdk.Object
+	DeletedObjs        []types.Hash256
+	DownloadData       []byte
+	DownloadErr        error
+	DownloadOpts       []sdk.DownloadOption
+	UnsealObj          *sdk.Object
+	UnsealErr          error
+	SealObj            sdk.SealedObject
+	SealErr            error
+	SealCalls          int   // number of SealObject calls (records loop re-seals)
+	SealFailOnCalls    []int // returns errSealCallFailure on these 1-indexed calls
+	ObjectEventsResult []sdk.ObjectEvent
+	ObjectEventsErr    error
 
 	CreateSpaceCalls    int
 	LastSpaceName       string
@@ -66,6 +72,9 @@ type MockRenterSDK struct {
 	SharedSpaceErr      error
 	SharedSpaceSeeds    [][32]byte // seeds SharedSpace was called with
 	SpaceHandle         *MockSpaceHandle // returned by SharedSpace; lazily created when nil
+	// SpaceHandlesBySeed, when set, returns the handle mapped to the requested
+	// seed (per-space fixtures for sync-loop tests). Falls back to SpaceHandle.
+	SpaceHandlesBySeed map[[32]byte]indexd.SpaceHandle
 }
 
 func (m *MockRenterSDK) CreateSpace(_ context.Context, name string, metadata []byte) ([32]byte, [32]byte, error) {
@@ -85,6 +94,9 @@ func (m *MockRenterSDK) SharedSpace(_ context.Context, seed [32]byte) (indexd.Sp
 	m.SharedSpaceSeeds = append(m.SharedSpaceSeeds, seed)
 	if m.SharedSpaceErr != nil {
 		return nil, m.SharedSpaceErr
+	}
+	if h, ok := m.SpaceHandlesBySeed[seed]; ok {
+		return h, nil
 	}
 	if m.SpaceHandle == nil {
 		m.SpaceHandle = &MockSpaceHandle{}
@@ -122,6 +134,12 @@ func (m *MockRenterSDK) DeleteObject(_ context.Context, key [32]byte) error {
 }
 
 func (m *MockRenterSDK) SealObject(_ *sdk.Object) (sdk.SealedObject, error) {
+	m.SealCalls++
+	for _, call := range m.SealFailOnCalls {
+		if call == m.SealCalls {
+			return sdk.SealedObject{}, errSealCallFailure
+		}
+	}
 	return m.SealObj, m.SealErr
 }
 
@@ -199,21 +217,28 @@ func (m *MockRenterPackedUpload) Close() error {
 // destination tests. It mirrors the MockRenterSDK conventions: recorded calls,
 // injectable errors, and canned results.
 type MockSpaceHandle struct {
-	Upload        *MockRenterPackedUpload // packed upload into the space; lazily created when nil
-	UploadErr     error
-	UploadOpts    []sdk.UploadOption
-	PinErr        error
-	PinnedObjs    []*sdk.Object
-	DeletedIDs    []types.Hash256
-	DeleteErr     error
-	Objects       map[types.Hash256]*sdk.Object // returned by Object(id)
-	ObjectErr     error
-	DownloadData  []byte
-	DownloadErr   error
-	EventsResult  []sdk.ObjectEvent
-	EventsErr     error
-	EventsCursor  sdk.EventCursor // last cursor passed to ObjectEvents
-	EventsLimit   int
+	Upload       *MockRenterPackedUpload // packed upload into the space; lazily created when nil
+	UploadErr    error
+	UploadOpts   []sdk.UploadOption
+	PinErr       error
+	PinnedObjs   []*sdk.Object
+	DeletedIDs   []types.Hash256
+	DeleteErr    error
+	Objects      map[types.Hash256]*sdk.Object // returned by Object(id)
+	ObjectErr    error
+	DownloadData []byte
+	DownloadErr  error
+	EventsResult []sdk.ObjectEvent
+	EventsErr    error
+	// EventsFixture, when set, drives cursor paging like the fork: a zero cursor pages from the start
+	// and a non-zero one resumes after the event it names; an unknown cursor is an error. The legacy
+	// EventsResult/EventsErr path is unchanged for existing tests.
+	EventsFixture     []sdk.ObjectEvent
+	EventsErrOnCall   int             // return EventsErr on this 1-indexed call, others served
+	EventsCalls       int             // total ObjectEvents calls
+	EventsFirstCursor sdk.EventCursor // cursor passed on the first call
+	EventsCursor      sdk.EventCursor // last cursor passed to ObjectEvents
+	EventsLimit       int
 }
 
 func (m *MockSpaceHandle) UploadPacked(_ context.Context, opts ...sdk.UploadOption) (indexd.PackedUploader, error) {
@@ -260,8 +285,41 @@ func (m *MockSpaceHandle) DeleteObject(_ context.Context, id types.Hash256) erro
 }
 
 func (m *MockSpaceHandle) ObjectEvents(_ context.Context, after sdk.EventCursor, limit int) ([]sdk.ObjectEvent, error) {
+	m.EventsCalls++
+	if m.EventsCalls == 1 {
+		m.EventsFirstCursor = after
+	}
 	m.EventsCursor = after
 	m.EventsLimit = limit
+	// EventsErrOnCall takes precedence: it fails one call and leaves the rest served.
+	if m.EventsErrOnCall > 0 {
+		if m.EventsCalls == m.EventsErrOnCall {
+			return nil, m.EventsErr
+		}
+	} else if m.EventsErr != nil {
+		return nil, m.EventsErr
+	}
+	if m.EventsFixture != nil {
+		start := 0
+		if !after.IsZero() {
+			found := -1
+			for i, ev := range m.EventsFixture {
+				if ev.ID == after.AfterID && ev.UpdatedAt.Equal(after.After) {
+					found = i
+					break
+				}
+			}
+			if found < 0 {
+				return nil, fmt.Errorf("event cursor does not match any fixture event")
+			}
+			start = found + 1
+		}
+		end := len(m.EventsFixture)
+		if limit > 0 && start+limit < end {
+			end = start + limit
+		}
+		return m.EventsFixture[start:end], nil
+	}
 	return m.EventsResult, m.EventsErr
 }
 

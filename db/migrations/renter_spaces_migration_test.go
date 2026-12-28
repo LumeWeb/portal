@@ -45,6 +45,21 @@ func TestRenterSpaceMigration(t *testing.T) {
 	_, err = sqlDB.Exec(`INSERT INTO renter_spaces (user_id, protocol, space_public_key, space_key_seed) VALUES (1, 'sia', 'pubkey-hex', 'seed-hex')`)
 	require.NoError(t, err)
 
+	// The per-space sync cursor column exists and defaults to empty (feed
+	// start) when not provided.
+	var emptyCursor sql.NullString
+	err = sqlDB.QueryRow(`SELECT sync_cursor FROM renter_spaces WHERE user_id = 1`).Scan(&emptyCursor)
+	require.NoError(t, err)
+	assert.False(t, emptyCursor.Valid, "sync_cursor must be NULL when never written")
+
+	// The cursor column round-trips a JSON-encoded event cursor.
+	_, err = sqlDB.Exec(`INSERT INTO renter_spaces (user_id, protocol, space_public_key, space_key_seed, sync_cursor) VALUES (2, 'sia', 'pubkey-hex-2', 'seed-hex-2', '{"After":"2026-12-27T12:00:00Z","AfterID":"ab"}')`)
+	require.NoError(t, err)
+	var storedCursor string
+	err = sqlDB.QueryRow(`SELECT sync_cursor FROM renter_spaces WHERE user_id = 2`).Scan(&storedCursor)
+	require.NoError(t, err)
+	assert.Equal(t, `{"After":"2026-12-27T12:00:00Z","AfterID":"ab"}`, storedCursor)
+
 	_, err = sqlDB.Exec(`INSERT INTO renter_spaces (user_id, protocol, space_public_key, space_key_seed) VALUES (1, 'sia', 'other-pubkey', 'other-seed')`)
 	assert.Error(t, err, "duplicate active (user_id, protocol) must be rejected")
 
