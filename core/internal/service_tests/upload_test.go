@@ -3,6 +3,7 @@ package service_tests
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 
 	"github.com/multiformats/go-multihash"
@@ -263,11 +264,9 @@ func TestUploadService_GetUploadStats(t *testing.T) {
 	}, coreTesting.WithServiceFactory(core.UPLOAD_SERVICE, service.NewMetadataService))
 }
 
-// TestUploadService_SaveUpload_DoesNotStealProvenanceOnHashMatch is the
-// Appendix I.3 regression: Alice uploads content, Bob uploads identical
-// content; Bob's SaveUpload must not change UserID/UploaderIP/Size (and only
-// fills MimeType when empty). When Alice unpins, her pin row deletes while
-// Bob's pin and the upload row survive.
+// Cross-user hash-match regression: Bob's SaveUpload of identical content must not steal
+// Alice's provenance (UserID/UploaderIP/Size) and only fills MimeType when empty; when
+// Alice unpins, only her pin row dies — Bob's pin and the upload row survive.
 func TestUploadService_SaveUpload_DoesNotStealProvenanceOnHashMatch(t *testing.T) {
 	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
 		uploadService := core.GetService[core.UploadService](ctx, core.UPLOAD_SERVICE)
@@ -472,6 +471,96 @@ func TestUploadService_GetUpload_ProtocolScopedResolution(t *testing.T) {
 		// Unknown protocol does not resolve either upload.
 		_, err = uploadService.GetUpload(context.Background(), "protocol_c", hash)
 		assert.ErrorIs(tb, err, gorm.ErrRecordNotFound)
+
+	}, coreTesting.WithServiceFactory(core.UPLOAD_SERVICE, service.NewMetadataService))
+}
+
+// Regression gate for the duplicate-race fix: UNIQUE(protocol, hash, is_active) must reject
+// a second ACTIVE row at the database level; legacy idx_upload_hash_deleted_at never enforced
+// this because deleted_at is NULL for active rows and engines treat NULLs as distinct.
+func TestUploadService_SaveUpload_DuplicateActiveCreateRejected(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		mh, err := multihash.Sum([]byte("dup_gate_hash"), multihash.SHA2_256, -1)
+		require.NoError(tb, err)
+
+		first := &models.Upload{Hash: mh, Protocol: "dup_gate_protocol"}
+		require.NoError(tb, ctx.DB().Create(first).Error)
+
+		second := &models.Upload{Hash: mh, Protocol: "dup_gate_protocol"}
+		err = ctx.DB().Create(second).Error
+		assert.Error(tb, err, "duplicate active (protocol, hash) must be rejected by the unique index")
+
+		var count int64
+		require.NoError(tb, ctx.DB().Model(&models.Upload{}).
+			Where(&models.Upload{Hash: mh, Protocol: "dup_gate_protocol"}).
+			Count(&count).Error)
+		assert.Equal(tb, int64(1), count, "exactly one active row must exist for the pair")
+
+	}, coreTesting.WithServiceFactory(core.UPLOAD_SERVICE, service.NewMetadataService))
+}
+
+// Race-loser semantics: two concurrent SaveUpload calls for the same (hash, protocol) both
+// succeed and receive the winner's ID; one row survives with one caller's provenance intact.
+// SQLite serializes writers, so this documents semantics rather than proving the MySQL window.
+func TestUploadService_SaveUpload_ConcurrentSameHash(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		uploadService := core.GetService[core.UploadService](ctx, core.UPLOAD_SERVICE)
+		require.NotNil(tb, uploadService)
+
+		// The harness DSN has no busy_timeout, so concurrent transactions can surface SQLITE_BUSY
+		// at commit instead of queueing; a single pooled connection serializes deterministically —
+		// the second transaction runs only after the first commits, which is what's documented.
+		sqlDB, err := ctx.DB().DB()
+		require.NoError(tb, err)
+		sqlDB.SetMaxOpenConns(1)
+
+		mh, err := multihash.Sum([]byte("race_hash"), multihash.SHA2_256, -1)
+		require.NoError(tb, err)
+
+		uploads := []*models.Upload{
+			{Hash: mh, Protocol: "race_protocol", UserID: 1, MimeType: "m-first", UploaderIP: "10.0.0.1", Size: 100},
+			{Hash: mh, Protocol: "race_protocol", UserID: 2, MimeType: "m-second", UploaderIP: "10.0.0.2", Size: 200},
+		}
+
+		var wg sync.WaitGroup
+		errs := make([]error, len(uploads))
+		for i := range uploads {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				errs[idx] = uploadService.SaveUpload(context.Background(), uploads[idx])
+			}(i)
+		}
+		wg.Wait()
+
+		assert.NoError(tb, errs[0], "first caller must succeed")
+		assert.NoError(tb, errs[1], "concurrent caller must recover to the winner's row, not error")
+		assert.NotZero(tb, uploads[0].ID)
+		assert.Equal(tb, uploads[0].ID, uploads[1].ID, "both callers must receive the same upload ID")
+
+		var count int64
+		require.NoError(tb, ctx.DB().Model(&models.Upload{}).
+			Where(&models.Upload{Hash: mh, Protocol: "race_protocol"}).
+			Count(&count).Error)
+		assert.Equal(tb, int64(1), count, "exactly one row must exist for the pair")
+
+		var row models.Upload
+		require.NoError(tb, ctx.DB().
+			Where(&models.Upload{Hash: mh, Protocol: "race_protocol"}).
+			First(&row).Error)
+
+		// Write-once provenance: the surviving row must carry one caller's
+		// provenance intact, never a mix of the two.
+		if row.UserID == 1 {
+			assert.Equal(tb, "m-first", row.MimeType)
+			assert.Equal(tb, "10.0.0.1", row.UploaderIP)
+			assert.Equal(tb, uint64(100), row.Size)
+		} else {
+			assert.Equal(tb, uint(2), row.UserID)
+			assert.Equal(tb, "m-second", row.MimeType)
+			assert.Equal(tb, "10.0.0.2", row.UploaderIP)
+			assert.Equal(tb, uint64(200), row.Size)
+		}
 
 	}, coreTesting.WithServiceFactory(core.UPLOAD_SERVICE, service.NewMetadataService))
 }

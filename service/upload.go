@@ -80,9 +80,24 @@ func (m *UploadServiceDefault) SaveUpload(ctx context.Context, upload *models.Up
 				return save
 			})
 
-			if err == nil {
-				uploadMetrics.UploadsSaved.WithLabelValues(uploadMetrics.LabelOpSave).Inc()
+			if err != nil {
+				// Race recovery, mirroring CreatePin (no driver error codes): the unique
+				// index rejects a concurrent loser's insert; if the row exists now, return
+				// its ID with success, leaving the winner's provenance untouched.
+				var winner models.Upload
+				lookupErr := db.RetryableComponentTransaction(m, ctx, func(tx *gorm.DB) *gorm.DB {
+					return tx.Model(&models.Upload{}).
+						Where(&models.Upload{Hash: upload.Hash, Protocol: upload.Protocol}).
+						First(&winner)
+				})
+				if lookupErr == nil {
+					upload.ID = winner.ID
+					return nil
+				}
+				return err
 			}
+
+			uploadMetrics.UploadsSaved.WithLabelValues(uploadMetrics.LabelOpSave).Inc()
 			return err
 		},
 	)
@@ -158,16 +173,16 @@ func (m *UploadServiceDefault) DeleteUpload(ctx context.Context, protocol string
 
 				return tx.Delete(&upload)
 			}); err != nil {
-			return err
-		}
+				return err
+			}
 
-		if stillReferenced {
-			return core.NewAccountError(core.ErrKeyUploadStillReferenced, nil)
-		}
+			if stillReferenced {
+				return core.NewAccountError(core.ErrKeyUploadStillReferenced, nil)
+			}
 
-		uploadMetrics.UploadsDeleted.WithLabelValues(uploadMetrics.LabelOpDelete).Inc()
-		return nil
-	},
+			uploadMetrics.UploadsDeleted.WithLabelValues(uploadMetrics.LabelOpDelete).Inc()
+			return nil
+		},
 	)
 }
 

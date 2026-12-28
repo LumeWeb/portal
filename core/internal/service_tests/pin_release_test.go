@@ -20,7 +20,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// Task 6 (release coordination): reference-aware reclaim on PinService.
+// Release coordination: reference-aware reclaim on PinService.
 // Unpinning deletes only the pin row; ReleaseUpload reclaims the upload record
 // and its artifact exactly when the last pin goes.
 
