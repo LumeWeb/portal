@@ -142,7 +142,10 @@ func siaLoginAction(ctx context.Context, cmd *cli.Command) error {
 	// Step 3: Build the SDK builder and request connection.
 	pterm.Info.Printf("Requesting connection to indexer at %s...\n", indexerURL)
 
-	builder := sdk.NewBuilder(indexerURL, core.PortalAppMetadata())
+	builder, err := sdk.NewBuilder(indexerURL, core.PortalAppMetadata())
+	if err != nil {
+		return fmt.Errorf("failed to create builder: %w", err)
+	}
 
 	respURL, err := builder.RequestConnection(ctx)
 	if err != nil {

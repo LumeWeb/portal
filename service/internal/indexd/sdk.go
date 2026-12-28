@@ -11,7 +11,6 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 	"go.sia.tech/core/types"
-	"go.sia.tech/indexd/slabs"
 	sdk "go.sia.tech/siastorage"
 )
 
@@ -25,11 +24,10 @@ type UploadedObject interface {
 // PackedUploader abstracts the SDK's PackedUpload handle. It allows multiple
 // objects to be added to a single packed upload, then finalized.
 type PackedUploader interface {
-	// Add adds an object's data to the packed upload. Returns the number of
-	// bytes written.
+	// Add adds an object's data to the packed upload. Returns bytes written.
 	Add(ctx context.Context, r io.Reader) (int64, error)
 	// Finalize completes the upload and returns the resulting objects.
-	Finalize(ctx context.Context) ([]sdk.Object, error)
+	Finalize(ctx context.Context) ([]*sdk.Object, error)
 	// Close releases resources. Safe to call multiple times.
 	Close() error
 }
@@ -40,22 +38,24 @@ type SDK interface {
 	// UploadPacked creates a new packed upload handle.
 	UploadPacked(ctx context.Context, opts ...sdk.UploadOption) (PackedUploader, error)
 	// Download retrieves an object's data.
-	Download(ctx context.Context, obj sdk.Object, opts ...sdk.DownloadOption) (io.ReadCloser, error)
+	Download(ctx context.Context, obj *sdk.Object, opts ...sdk.DownloadOption) (io.ReadCloser, error)
 	// PinObject pins an object so it persists.
-	PinObject(ctx context.Context, obj sdk.Object) error
+	PinObject(ctx context.Context, obj *sdk.Object) error
 	// DeleteObject deletes an object by its ID.
 	DeleteObject(ctx context.Context, key [32]byte) error
 	// SealObject seals an object for later reconstruction.
-	SealObject(obj sdk.Object) sdk.SealedObject
+	SealObject(obj *sdk.Object) (sdk.SealedObject, error)
 	// UnsealObject reconstructs an object from its sealed form.
-	UnsealObject(sealed sdk.SealedObject) (sdk.Object, error)
+	UnsealObject(sealed sdk.SealedObject) (*sdk.Object, error)
 	// ObjectEvents returns object events (create/update/delete) from the
 	// indexer, starting from the given cursor. Used by the sealed-data
 	// refresh loop to keep local sealed objects in sync with the indexer.
-	ObjectEvents(ctx context.Context, cursor slabs.Cursor, limit int) ([]sdk.ObjectEvent, error)
+	ObjectEvents(ctx context.Context, cursor sdk.EventCursor, limit int) ([]sdk.ObjectEvent, error)
 }
 
-// sdkPackedUpload adapts *sdk.PackedUpload to the PackedUploader interface.
+// sdkPackedUpload adapts *sdk.PackedUpload to PackedUploader. The fork's Add
+// and Finalize take no per-call ctx; cancellation binds to the ctx passed to
+// UploadPacked (its cancel token), so this adapter's ctx feeds tracing only.
 type sdkPackedUpload struct {
 	inner *sdk.PackedUpload
 }
@@ -63,17 +63,17 @@ type sdkPackedUpload struct {
 func (u *sdkPackedUpload) Add(ctx context.Context, r io.Reader) (int64, error) {
 	ctx, span := core.TraceMethod(ctx, "indexd.sdkPackedUpload.Add")
 	defer span.End()
-	n, err := u.inner.Add(ctx, r)
+	n, err := u.inner.Add(r)
 	if err == nil {
 		span.SetAttributes(attribute.Int64("indexd.packed.bytesWritten", n))
 	}
 	return n, err
 }
 
-func (u *sdkPackedUpload) Finalize(ctx context.Context) ([]sdk.Object, error) {
+func (u *sdkPackedUpload) Finalize(ctx context.Context) ([]*sdk.Object, error) {
 	ctx, span := core.TraceMethod(ctx, "indexd.sdkPackedUpload.Finalize")
 	defer span.End()
-	results, err := u.inner.Finalize(ctx)
+	results, err := u.inner.Finalize()
 	if err == nil {
 		span.SetAttributes(attribute.Int("indexd.packed.objectCount", len(results)))
 	}
@@ -87,28 +87,27 @@ func (u *sdkPackedUpload) Close() error {
 // SDKAdapter wraps a concrete *sdk.SDK to satisfy the SDK interface.
 // This is the production implementation — tests use mock SDKs directly.
 type SDKAdapter struct {
-	Inner  *sdk.SDK
-	AppKey types.PrivateKey
+	Inner *sdk.SDK
 }
 
 func (a *SDKAdapter) UploadPacked(ctx context.Context, opts ...sdk.UploadOption) (PackedUploader, error) {
 	ctx, span := core.TraceMethod(ctx, "indexd.SDKAdapter.UploadPacked")
 	defer span.End()
-	pu, err := a.Inner.UploadPacked(opts...)
+	pu, err := a.Inner.UploadPacked(ctx, opts...)
 	if err == nil {
 		span.SetAttributes(attribute.Int("indexd.uploadOpts", len(opts)))
 	}
 	return &sdkPackedUpload{inner: pu}, err
 }
 
-func (a *SDKAdapter) Download(ctx context.Context, obj sdk.Object, opts ...sdk.DownloadOption) (io.ReadCloser, error) {
+func (a *SDKAdapter) Download(ctx context.Context, obj *sdk.Object, opts ...sdk.DownloadOption) (io.ReadCloser, error) {
 	ctx, span := core.TraceMethod(ctx, "indexd.SDKAdapter.Download")
 	defer span.End()
 	span.SetAttributes(
 		attribute.String("indexd.siaObjectID", obj.ID().String()),
 		attribute.Int("indexd.downloadOpts", len(opts)),
 	)
-	rc, err := a.Inner.Download(obj, opts...)
+	rc, err := a.Inner.Download(ctx, obj, opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -119,7 +118,7 @@ func (a *SDKAdapter) Download(ctx context.Context, obj sdk.Object, opts ...sdk.D
 	}, nil
 }
 
-func (a *SDKAdapter) PinObject(ctx context.Context, obj sdk.Object) error {
+func (a *SDKAdapter) PinObject(ctx context.Context, obj *sdk.Object) error {
 	ctx, span := core.TraceMethod(ctx, "indexd.SDKAdapter.PinObject")
 	defer span.End()
 	span.SetAttributes(attribute.String("indexd.siaObjectID", obj.ID().String()))
@@ -130,15 +129,15 @@ func (a *SDKAdapter) DeleteObject(ctx context.Context, key [32]byte) error {
 	ctx, span := core.TraceMethod(ctx, "indexd.SDKAdapter.DeleteObject")
 	defer span.End()
 	span.SetAttributes(attribute.String("indexd.siaObjectID", types.Hash256(key).String()))
-	return a.Inner.DeleteObject(ctx, key)
+	return a.Inner.DeleteObject(ctx, types.Hash256(key))
 }
 
-func (a *SDKAdapter) SealObject(obj sdk.Object) sdk.SealedObject {
-	return obj.Seal(a.AppKey)
+func (a *SDKAdapter) SealObject(obj *sdk.Object) (sdk.SealedObject, error) {
+	return a.Inner.SealObject(obj)
 }
 
-func (a *SDKAdapter) UnsealObject(sealed sdk.SealedObject) (sdk.Object, error) {
-	return sealed.Open(a.AppKey)
+func (a *SDKAdapter) UnsealObject(sealed sdk.SealedObject) (*sdk.Object, error) {
+	return a.Inner.ObjectFromSealed(sealed)
 }
 
 // tracedReadCloser wraps an io.ReadCloser from the Sia SDK and creates a span
@@ -194,6 +193,6 @@ func (t *tracedReadCloser) Close() error {
 	return t.inner.Close()
 }
 
-func (a *SDKAdapter) ObjectEvents(ctx context.Context, cursor slabs.Cursor, limit int) ([]sdk.ObjectEvent, error) {
+func (a *SDKAdapter) ObjectEvents(ctx context.Context, cursor sdk.EventCursor, limit int) ([]sdk.ObjectEvent, error) {
 	return a.Inner.ObjectEvents(ctx, cursor, limit)
 }

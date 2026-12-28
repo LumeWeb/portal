@@ -8,7 +8,6 @@ import (
 	"io"
 
 	"go.sia.tech/core/types"
-	"go.sia.tech/indexd/slabs"
 	sdk "go.sia.tech/siastorage"
 
 	"go.lumeweb.com/portal/service"
@@ -45,14 +44,15 @@ type MockRenterSDK struct {
 	UploadFactory        func() *MockRenterPackedUpload // if set, UploadPacked calls this to create a fresh upload
 	PinErr               error
 	DeleteErr            error
-	PinnedObjs           []sdk.Object
+	PinnedObjs           []*sdk.Object
 	DeletedObjs          []types.Hash256
 	DownloadData         []byte
 	DownloadErr          error
 	DownloadOpts         []sdk.DownloadOption
-	UnsealObj            sdk.Object
+	UnsealObj            *sdk.Object
 	UnsealErr            error
 	SealObj              sdk.SealedObject
+	SealErr              error
 	ObjectEventsResult   []sdk.ObjectEvent
 	ObjectEventsErr      error
 }
@@ -68,7 +68,7 @@ func (m *MockRenterSDK) UploadPacked(_ context.Context, opts ...sdk.UploadOption
 	return m.Upload, nil
 }
 
-func (m *MockRenterSDK) Download(_ context.Context, obj sdk.Object, opts ...sdk.DownloadOption) (io.ReadCloser, error) {
+func (m *MockRenterSDK) Download(_ context.Context, obj *sdk.Object, opts ...sdk.DownloadOption) (io.ReadCloser, error) {
 	m.DownloadOpts = opts
 	if m.DownloadErr != nil {
 		return nil, m.DownloadErr
@@ -76,7 +76,7 @@ func (m *MockRenterSDK) Download(_ context.Context, obj sdk.Object, opts ...sdk.
 	return io.NopCloser(bytes.NewReader(m.DownloadData)), nil
 }
 
-func (m *MockRenterSDK) PinObject(_ context.Context, obj sdk.Object) error {
+func (m *MockRenterSDK) PinObject(_ context.Context, obj *sdk.Object) error {
 	m.PinnedObjs = append(m.PinnedObjs, obj)
 	return m.PinErr
 }
@@ -86,15 +86,15 @@ func (m *MockRenterSDK) DeleteObject(_ context.Context, key [32]byte) error {
 	return m.DeleteErr
 }
 
-func (m *MockRenterSDK) SealObject(_ sdk.Object) sdk.SealedObject {
-	return m.SealObj
+func (m *MockRenterSDK) SealObject(_ *sdk.Object) (sdk.SealedObject, error) {
+	return m.SealObj, m.SealErr
 }
 
-func (m *MockRenterSDK) UnsealObject(_ sdk.SealedObject) (sdk.Object, error) {
+func (m *MockRenterSDK) UnsealObject(_ sdk.SealedObject) (*sdk.Object, error) {
 	return m.UnsealObj, m.UnsealErr
 }
 
-func (m *MockRenterSDK) ObjectEvents(_ context.Context, _ slabs.Cursor, _ int) ([]sdk.ObjectEvent, error) {
+func (m *MockRenterSDK) ObjectEvents(_ context.Context, _ sdk.EventCursor, _ int) ([]sdk.ObjectEvent, error) {
 	return m.ObjectEventsResult, m.ObjectEventsErr
 }
 
@@ -104,8 +104,8 @@ type MockRenterPackedUpload struct {
 	AddErr         error
 	AddFailOnCalls []int // Add returns AddErr on these call numbers (1-indexed)
 	FinalizeErr    error
-	FinalizeObjs   []sdk.Object // if set, returned by Finalize instead of auto-generated
-	Objects        []sdk.Object
+	FinalizeObjs   []*sdk.Object
+	Objects        []*sdk.Object
 	Closed         bool
 	AddCallCount   int
 	FinalizeCount  int
@@ -135,7 +135,7 @@ func (m *MockRenterPackedUpload) Add(_ context.Context, r io.Reader) (int64, err
 	return int64(len(data)), nil
 }
 
-func (m *MockRenterPackedUpload) Finalize(_ context.Context) ([]sdk.Object, error) {
+func (m *MockRenterPackedUpload) Finalize(_ context.Context) ([]*sdk.Object, error) {
 	m.FinalizeCount++
 	if m.FinalizeErr != nil {
 		return nil, m.FinalizeErr
@@ -148,7 +148,7 @@ func (m *MockRenterPackedUpload) Finalize(_ context.Context) ([]sdk.Object, erro
 	}
 	// Return one mock object per added chunk.
 	n := len(m.AddedData)
-	objs := make([]sdk.Object, n)
+	objs := make([]*sdk.Object, n)
 	for i := range objs {
 		objs[i] = sdk.NewEmptyObject()
 	}

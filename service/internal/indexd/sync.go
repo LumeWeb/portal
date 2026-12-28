@@ -10,7 +10,7 @@ import (
 	"go.lumeweb.com/portal/core"
 	"go.lumeweb.com/portal/db"
 	"go.lumeweb.com/portal/db/models"
-	"go.sia.tech/indexd/slabs"
+	sdk "go.sia.tech/siastorage"
 	"go.uber.org/zap"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
@@ -81,7 +81,8 @@ func syncSealedData(ctx context.Context, cfg SyncLoopCfg) error {
 			break
 		}
 
-		for _, ev := range events {
+		failedIdx := -1
+		for i, ev := range events {
 			if ev.Deleted {
 				// The portal manages its own deletion lifecycle. An object
 				// deleted from the indexer may still have a local row if the
@@ -95,14 +96,23 @@ func syncSealedData(ctx context.Context, cfg SyncLoopCfg) error {
 
 			// Re-seal the object to pick up any updated slab info from the
 			// indexer (e.g. re-balanced sectors, changed host set).
-			sealed := cfg.SDK.SealObject(*ev.Object)
+			sealed, err := cfg.SDK.SealObject(ev.Object)
+			if err != nil {
+				cfg.Logger.Error("failed to seal object during sync",
+					zap.Stringer("objectID", ev.ID),
+					zap.Error(err),
+				)
+				failedIdx = i
+				break
+			}
 			sealedJSON, err := json.Marshal(sealed)
 			if err != nil {
 				cfg.Logger.Error("failed to marshal sealed object during sync",
-					zap.Stringer("objectID", &ev.Key),
+					zap.Stringer("objectID", ev.ID),
 					zap.Error(err),
 				)
-				continue
+				failedIdx = i
+				break
 			}
 
 			siaObjectID := ev.Object.ID().String()
@@ -113,7 +123,8 @@ func syncSealedData(ctx context.Context, cfg SyncLoopCfg) error {
 					zap.String("siaObjectID", siaObjectID),
 					zap.Error(err),
 				)
-				continue
+				failedIdx = i
+				break
 			}
 
 			// Update the sealed_data for the matching renter_objects row.
@@ -132,7 +143,8 @@ func syncSealedData(ctx context.Context, cfg SyncLoopCfg) error {
 					zap.String("siaObjectID", siaObjectID),
 					zap.Error(err),
 				)
-				continue
+				failedIdx = i
+				break
 			}
 
 			if rowsAffected > 0 {
@@ -140,9 +152,20 @@ func syncSealedData(ctx context.Context, cfg SyncLoopCfg) error {
 			}
 		}
 
-		// Advance the cursor to the last event.
-		last := events[len(events)-1]
-		cursor = slabs.Cursor{After: last.UpdatedAt, Key: last.Key}
+		// On a failed event, hold the cursor before it so the next pass
+		// retries it. Otherwise the update is lost silently, and a
+		// persistently failing event stalls the loop until it recovers.
+		if failedIdx >= 0 {
+			if failedIdx > 0 {
+				cursor = events[failedIdx-1].Cursor()
+				if err := setSyncCursor(cfg.Component, cursor); err != nil {
+					return fmt.Errorf("failed to update sync cursor: %w", err)
+				}
+			}
+			break
+		}
+
+		cursor = events[len(events)-1].Cursor()
 		if err := setSyncCursor(cfg.Component, cursor); err != nil {
 			return fmt.Errorf("failed to update sync cursor: %w", err)
 		}
@@ -156,28 +179,28 @@ func syncSealedData(ctx context.Context, cfg SyncLoopCfg) error {
 
 // getSyncCursor reads the persisted cursor from the database. Returns a zero
 // cursor (start of time) if no cursor has been stored yet.
-func getSyncCursor(component core.Component) (slabs.Cursor, error) {
+func getSyncCursor(component core.Component) (sdk.EventCursor, error) {
 	var record models.ObjectSyncCursor
 	if err := db.RetryableComponentLock(component, func(db *gorm.DB) *gorm.DB {
 		return db.First(&record)
 	}); err != nil {
 		if err == gorm.ErrRecordNotFound {
-			return slabs.Cursor{}, nil
+			return sdk.EventCursor{}, nil
 		}
-		return slabs.Cursor{}, err
+		return sdk.EventCursor{}, err
 	}
 	if record.Cursor == "" {
-		return slabs.Cursor{}, nil
+		return sdk.EventCursor{}, nil
 	}
-	var cursor slabs.Cursor
+	var cursor sdk.EventCursor
 	if err := json.Unmarshal([]byte(record.Cursor), &cursor); err != nil {
-		return slabs.Cursor{}, fmt.Errorf("failed to unmarshal cursor: %w", err)
+		return sdk.EventCursor{}, fmt.Errorf("failed to unmarshal cursor: %w", err)
 	}
 	return cursor, nil
 }
 
 // setSyncCursor persists the cursor to the database (upsert).
-func setSyncCursor(component core.Component, cursor slabs.Cursor) error {
+func setSyncCursor(component core.Component, cursor sdk.EventCursor) error {
 	data, err := json.Marshal(cursor)
 	if err != nil {
 		return fmt.Errorf("failed to marshal cursor: %w", err)

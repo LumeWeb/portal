@@ -2,6 +2,7 @@ package service_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
@@ -234,6 +235,177 @@ func TestPackStagedObjects_PinFailure_OrphanCleanup(t *testing.T) {
 	}, opt)
 }
 
+// TestPackStagedObjects_SealFailure_OrphanCleanup tests that when SealObject
+// fails during packing, the row is CAS-reverted to staged and the finalized
+// SDK object is deleted by its ID.
+func TestPackStagedObjects_SealFailure_OrphanCleanup(t *testing.T) {
+	var renter *service.RenterService
+	var mockSDK *svcTesting.MockRenterSDK
+	var mockStaging *svcTesting.MockStagingBackend
+
+	slabSize := int64(1024)
+	r, sdkMock, staging, opt := withRenterServiceAndMocks(slabSize)
+	renter = r
+	mockSDK = sdkMock
+	mockStaging = staging
+	mockSDK.SealErr = errors.New("seal failed")
+
+	sealObj := sdk.NewEmptyObject()
+	mockSDK.Upload.FinalizeObjs = []*sdk.Object{sealObj}
+
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		data := []byte("small sealed object")
+		stagingKey := "staging/sealfail"
+		mockStaging.Data[stagingKey] = data
+
+		obj := models.RenterObject{
+			Protocol:   "sia",
+			Bucket:     "sia",
+			ObjectKey:  "sealfail-pack.dat",
+			StagingKey: stagingKey,
+			Size:       int64(len(data)),
+			Status:     models.RenterObjectStatusStaged,
+		}
+		require.NoError(tb, ctx.DB().Create(&obj).Error)
+
+		cfg := indexd.PackingLoopCfg{
+			Component:      renter,
+			Logger:         renter.Logger(),
+			SDK:            mockSDK,
+			StagingBackend: mockStaging,
+			SlabSize:       slabSize,
+		}
+
+		err := indexd.PackStagedObjects(context.Background(), cfg)
+		require.NoError(tb, err)
+
+		var siaObj models.RenterObject
+		require.NoError(tb, ctx.DB().Where("protocol = ? AND object_key = ?", "sia", "sealfail-pack.dat").First(&siaObj).Error)
+		assert.Equal(tb, models.RenterObjectStatusStaged, siaObj.Status,
+			"row should be reverted to staged after seal failure, not stuck in packing")
+
+		assert.Len(tb, mockSDK.DeletedObjs, 1,
+			"orphaned SDK object should be deleted after seal failure")
+		assert.Equal(tb, sealObj.ID(), mockSDK.DeletedObjs[0])
+	}, opt)
+}
+
+// TestPackStagedObjects_SealFailure_ContinuesNextObject tests that a seal
+// failure on one object does not abort the loop: the next object is still
+// processed (pinned, deleted, reverted).
+func TestPackStagedObjects_SealFailure_ContinuesNextObject(t *testing.T) {
+	var renter *service.RenterService
+	var mockSDK *svcTesting.MockRenterSDK
+	var mockStaging *svcTesting.MockStagingBackend
+
+	slabSize := int64(1024)
+	r, sdkMock, staging, opt := withRenterServiceAndMocks(slabSize)
+	renter = r
+	mockSDK = sdkMock
+	mockStaging = staging
+	mockSDK.SealErr = errors.New("seal failed")
+
+	objA := sdk.NewEmptyObject()
+	objB := sdk.NewEmptyObject()
+	mockSDK.Upload.FinalizeObjs = []*sdk.Object{objA, objB}
+
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		for i, size := range []int64{10, 5} {
+			key := fmt.Sprintf("staging/sealcont%d", i)
+			mockStaging.Data[key] = make([]byte, size)
+			obj := models.RenterObject{
+				Protocol:   "sia",
+				Bucket:     "sia",
+				ObjectKey:  fmt.Sprintf("sealcont%d.dat", i),
+				StagingKey: key,
+				Size:       size,
+				Status:     models.RenterObjectStatusStaged,
+			}
+			require.NoError(tb, ctx.DB().Create(&obj).Error)
+		}
+
+		cfg := indexd.PackingLoopCfg{
+			Component:      renter,
+			Logger:         renter.Logger(),
+			SDK:            mockSDK,
+			StagingBackend: mockStaging,
+			SlabSize:       slabSize,
+		}
+
+		err := indexd.PackStagedObjects(context.Background(), cfg)
+		require.NoError(tb, err)
+
+		assert.Len(tb, mockSDK.PinnedObjs, 2,
+			"both objects should be pinned; the loop must continue past the first seal failure")
+		assert.Len(tb, mockSDK.DeletedObjs, 2,
+			"both orphaned SDK objects should be deleted")
+		assert.Contains(tb, mockSDK.DeletedObjs, objA.ID())
+		assert.Contains(tb, mockSDK.DeletedObjs, objB.ID())
+
+		for i := 0; i < 2; i++ {
+			var obj models.RenterObject
+			require.NoError(tb, ctx.DB().Where("object_key = ?", fmt.Sprintf("sealcont%d.dat", i)).First(&obj).Error)
+			assert.Equal(tb, models.RenterObjectStatusStaged, obj.Status,
+				"object sealcont%d.dat should be reverted to staged after seal failure", i)
+		}
+	}, opt)
+}
+
+// TestPackStagedObjects_PinCarriesObjectMetadata tests that PinObject receives
+// the metadata-bearing copy (protocol + object key), not the bare finalized
+// object.
+func TestPackStagedObjects_PinCarriesObjectMetadata(t *testing.T) {
+	var renter *service.RenterService
+	var mockSDK *svcTesting.MockRenterSDK
+	var mockStaging *svcTesting.MockStagingBackend
+
+	slabSize := int64(1024)
+	r, sdkMock, staging, opt := withRenterServiceAndMocks(slabSize)
+	renter = r
+	mockSDK = sdkMock
+	mockStaging = staging
+
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		data := []byte("metadata check data")
+		stagingKey := "staging/pinmeta"
+		mockStaging.Data[stagingKey] = data
+
+		obj := models.RenterObject{
+			Protocol:   "sia",
+			Bucket:     "sia",
+			ObjectKey:  "pinmeta.dat",
+			StagingKey: stagingKey,
+			Size:       int64(len(data)),
+			Status:     models.RenterObjectStatusStaged,
+		}
+		require.NoError(tb, ctx.DB().Create(&obj).Error)
+
+		cfg := indexd.PackingLoopCfg{
+			Component:      renter,
+			Logger:         renter.Logger(),
+			SDK:            mockSDK,
+			StagingBackend: mockStaging,
+			SlabSize:       slabSize,
+		}
+
+		err := indexd.PackStagedObjects(context.Background(), cfg)
+		require.NoError(tb, err)
+
+		require.Len(tb, mockSDK.PinnedObjs, 1)
+		meta := mockSDK.PinnedObjs[0].Metadata()
+		require.NotEmpty(tb, meta, "pinned object must carry metadata")
+
+		var parsed indexd.ObjectMetadata
+		require.NoError(tb, json.Unmarshal(meta, &parsed))
+		assert.Equal(tb, "sia", parsed.Protocol)
+		assert.Equal(tb, "pinmeta.dat", parsed.ObjectKey)
+
+		var siaObj models.RenterObject
+		require.NoError(tb, ctx.DB().Where("protocol = ? AND object_key = ?", "sia", "pinmeta.dat").First(&siaObj).Error)
+		assert.Equal(tb, models.RenterObjectStatusUploaded, siaObj.Status)
+	}, opt)
+}
+
 // TestPackStagedObjects_FinalizeCountMismatch_Cleanup tests that when Finalize
 // returns a different number of objects than expected, the orphaned SDK objects
 // are cleaned up. (Kody: "Finalize commits SDK objects before the result-count
@@ -249,7 +421,7 @@ func TestPackStagedObjects_FinalizeCountMismatch_Cleanup(t *testing.T) {
 	mockSDK = sdkMock
 	mockStaging = staging
 
-	mockSDK.Upload.FinalizeObjs = []sdk.Object{
+	mockSDK.Upload.FinalizeObjs = []*sdk.Object{
 		sdk.NewEmptyObject(),
 		sdk.NewEmptyObject(),
 	}

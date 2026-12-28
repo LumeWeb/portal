@@ -10,7 +10,7 @@ import (
 func TestSetObjectMetadata(t *testing.T) {
 	obj := sdk.NewEmptyObject()
 
-	err := SetObjectMetadata(&obj, "ipfs", "QmABC123")
+	obj, err := SetObjectMetadata(obj, "ipfs", "QmABC123")
 	if err != nil {
 		t.Fatalf("SetObjectMetadata failed: %v", err)
 	}
@@ -37,12 +37,14 @@ func TestSetObjectMetadata_OverwritesPreviousMetadata(t *testing.T) {
 	obj := sdk.NewEmptyObject()
 
 	// Set initial metadata.
-	if err := SetObjectMetadata(&obj, "ipfs", "key1"); err != nil {
+	obj, err := SetObjectMetadata(obj, "ipfs", "key1")
+	if err != nil {
 		t.Fatalf("first SetObjectMetadata failed: %v", err)
 	}
 
 	// Overwrite with new metadata.
-	if err := SetObjectMetadata(&obj, "s3", "key2"); err != nil {
+	obj, err = SetObjectMetadata(obj, "s3", "key2")
+	if err != nil {
 		t.Fatalf("second SetObjectMetadata failed: %v", err)
 	}
 

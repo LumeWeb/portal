@@ -611,6 +611,69 @@ func TestRenterService_UploadMultipart_PinFailure_OrphanCleanup(t *testing.T) {
 	}, opt)
 }
 
+func TestRenterService_UploadObject_SealFailure_OrphanCleanup(t *testing.T) {
+	var renter *service.RenterService
+	var mockSDK *svcTesting.MockRenterSDK
+
+	slabSize := int64(1024)
+	r, sdkMock, _, opt := withRenterServiceAndMocks(slabSize)
+	renter = r
+	mockSDK = sdkMock
+	sealErr := errors.New("seal failed")
+	mockSDK.SealErr = sealErr
+
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		data := bytes.Repeat([]byte("a"), int(slabSize*2))
+		err := renter.UploadObject(context.Background(), bytes.NewReader(data), "sia", "sealfail.dat", []byte("hash"))
+		require.Error(tb, err)
+		assert.Contains(tb, err.Error(), "failed to seal object")
+		require.ErrorIs(tb, err, sealErr, "returned error must wrap the seal failure cause")
+
+		assert.Len(tb, mockSDK.DeletedObjs, 1,
+			"already-pinned object should be deleted after seal failure")
+
+		var siaObj models.RenterObject
+		err = ctx.DB().Where("protocol = ? AND object_key = ?", "sia", "sealfail.dat").First(&siaObj).Error
+		assert.True(tb, errors.Is(err, gorm.ErrRecordNotFound),
+			"no row should be persisted after seal failure")
+	}, opt)
+}
+
+func TestRenterService_UploadMultipart_SealFailure_OrphanCleanup(t *testing.T) {
+	var renter *service.RenterService
+	var mockSDK *svcTesting.MockRenterSDK
+
+	slabSize := int64(1024)
+	r, sdkMock, _, opt := withRenterServiceAndMocks(slabSize)
+	renter = r
+	mockSDK = sdkMock
+	sealErr := errors.New("seal failed")
+	mockSDK.SealErr = sealErr
+
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		data := bytes.Repeat([]byte("b"), int(slabSize*2))
+		params := &core.MultipartUploadParams{
+			ReaderFactory: func(start, end uint) (io.ReadCloser, error) {
+				actualEnd := end
+				if actualEnd > uint(len(data)) {
+					actualEnd = uint(len(data))
+				}
+				return io.NopCloser(bytes.NewReader(data[start:actualEnd])), nil
+			},
+			Bucket:   "sia",
+			FileName: "multipartsealfail.dat",
+			Size:     uint64(len(data)),
+		}
+		err := renter.UploadObjectMultipart(context.Background(), params)
+		require.Error(tb, err)
+		assert.Contains(tb, err.Error(), "failed to seal object")
+		require.ErrorIs(tb, err, sealErr, "returned error must wrap the seal failure cause")
+
+		assert.Len(tb, mockSDK.DeletedObjs, 1,
+			"already-pinned object should be deleted after seal failure")
+	}, opt)
+}
+
 func TestRenterService_GetObject_ZeroLengthRange(t *testing.T) {
 	var renter *service.RenterService
 

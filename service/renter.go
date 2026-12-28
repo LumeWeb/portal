@@ -10,7 +10,6 @@ import (
 	"os"
 	"time"
 
-	"github.com/samber/lo"
 	"go.lumeweb.com/portal/core"
 	"go.lumeweb.com/portal/db"
 	"go.lumeweb.com/portal/db/models"
@@ -18,7 +17,6 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	proto4 "go.sia.tech/core/rhp/v4"
 	"go.sia.tech/core/types"
-	"go.sia.tech/indexd/slabs"
 	sdk "go.sia.tech/siastorage"
 	"go.uber.org/zap"
 	"gorm.io/datatypes"
@@ -108,12 +106,17 @@ func (r *RenterService) Init() error {
 		}
 		appKey := types.PrivateKey(appKeyBytes)
 
-		builder := sdk.NewBuilder(siaCfg.URL, core.PortalAppMetadata())
-		sdkClient, err := builder.SDK(appKey, sdk.WithLogger(r.Logger().Logger))
+		builder, err := sdk.NewBuilder(siaCfg.URL, core.PortalAppMetadata())
+		if err != nil {
+			return fmt.Errorf("failed to create indexd builder: %w", err)
+		}
+		// The fork has no per-builder logger; SetLogger configures the native library globally.
+		sdk.SetLogger(r.Logger().Logger)
+		sdkClient, err := builder.Connect(ctx.GetContext(), appKey)
 		if err != nil {
 			return fmt.Errorf("failed to create indexd SDK: %w", err)
 		}
-		r.sdk = &indexd.SDKAdapter{Inner: sdkClient, AppKey: appKey}
+		r.sdk = &indexd.SDKAdapter{Inner: sdkClient}
 	}
 	r.sdkConfigured = true
 
@@ -310,7 +313,7 @@ func (r *RenterService) objectAlreadyUploaded(ctx context.Context, bucket, fileN
 // pinAndStore pins a finalized SDK object, seals it, and persists a
 // RenterObject row. On any failure after pinning, the SDK object is deleted
 // to prevent orphans. Called by both uploadDirect and UploadObjectMultipart.
-func (r *RenterService) pinAndStore(ctx context.Context, obj sdk.Object, bucket, fileName string, hash []byte, size int64) error {
+func (r *RenterService) pinAndStore(ctx context.Context, obj *sdk.Object, bucket, fileName string, hash []byte, size int64) error {
 	ctx, span := core.TraceMethod(ctx, "RenterService.pinAndStore")
 	defer span.End()
 	span.SetAttributes(
@@ -320,14 +323,12 @@ func (r *RenterService) pinAndStore(ctx context.Context, obj sdk.Object, bucket,
 		attribute.String("renter.siaObjectID", obj.ID().String()),
 	)
 
-	// Embed protocol/key metadata before pinning so the indexer can attribute
-	// the object back to the portal. PinObject calls Seal(), which encrypts
-	// the metadata with the app key.
-	if err := indexd.SetObjectMetadata(&obj, bucket, fileName); err != nil {
+	objMeta, err := indexd.SetObjectMetadata(obj, bucket, fileName)
+	if err != nil {
 		return fmt.Errorf("failed to set object metadata: %w", err)
 	}
 
-	if err := r.sdk.PinObject(ctx, obj); err != nil {
+	if err := r.sdk.PinObject(ctx, objMeta); err != nil {
 		if delErr := r.sdk.DeleteObject(ctx, obj.ID()); delErr != nil {
 			r.Logger().Error("failed to cleanup finalized object after pin failure",
 				zap.String("siaObjectID", obj.ID().String()), zap.Error(delErr))
@@ -335,7 +336,14 @@ func (r *RenterService) pinAndStore(ctx context.Context, obj sdk.Object, bucket,
 		return fmt.Errorf("failed to pin object: %w", err)
 	}
 
-	sealed := r.sdk.SealObject(obj)
+	sealed, err := r.sdk.SealObject(objMeta)
+	if err != nil {
+		if delErr := r.sdk.DeleteObject(ctx, obj.ID()); delErr != nil {
+			r.Logger().Error("failed to cleanup pinned object after seal failure",
+				zap.String("siaObjectID", obj.ID().String()), zap.Error(delErr))
+		}
+		return fmt.Errorf("failed to seal object: %w", err)
+	}
 	sealedJSON, err := json.Marshal(sealed)
 	if err != nil {
 		if delErr := r.sdk.DeleteObject(ctx, obj.ID()); delErr != nil {
@@ -345,7 +353,7 @@ func (r *RenterService) pinAndStore(ctx context.Context, obj sdk.Object, bucket,
 		return fmt.Errorf("failed to marshal sealed object: %w", err)
 	}
 
-	siaObjectID := obj.ID().String()
+	siaObjectID := objMeta.ID().String()
 	siaObj := models.RenterObject{
 		Protocol:    bucket,
 		Bucket:      bucket,
@@ -744,10 +752,9 @@ func (r *RenterService) SlabSize(ctx context.Context) (uint64, error) {
 	return uint64(r.slabSize), nil
 }
 
-// SharedObject returns the slabs and unencrypted data key for the object
-// stored at (bucket, fileName). The caller can use the slab layout, sector
-// roots, and data key to retrieve and decrypt the object data directly from
-// the Sia network without contacting the indexer.
+// SharedObject would return the object's slabs and unencrypted data key for
+// direct network retrieval. The forked SDK exposes neither outside its native
+// library, so this method returns an error instead of partial data.
 func (r *RenterService) SharedObject(ctx context.Context, bucket string, fileName string) (*core.SharedObject, *models.RenterObject, error) {
 	_, span := core.TraceMethod(ctx, "RenterService.SharedObject")
 	defer span.End()
@@ -771,37 +778,7 @@ func (r *RenterService) SharedObject(ctx context.Context, bucket string, fileNam
 		return nil, siaObj, fmt.Errorf("object %q is not uploaded (status: %s)", fileName, siaObj.Status)
 	}
 
-	var sealed sdk.SealedObject
-	if err := json.Unmarshal(siaObj.SealedData, &sealed); err != nil {
-		return nil, siaObj, fmt.Errorf("failed to unmarshal sealed object: %w", err)
-	}
-
-	obj, err := r.sdk.UnsealObject(sealed)
-	if err != nil {
-		return nil, siaObj, fmt.Errorf("failed to unseal object: %w", err)
-	}
-
-	objSlabs := obj.Slabs()
-	out := &core.SharedObject{
-		DataKey: obj.UnsafeDataKey(),
-		Slabs: lo.Map(objSlabs, func(s slabs.SlabSlice, _ int) core.SlabSlice {
-			return core.SlabSlice{
-				Version:       s.Version,
-				EncryptionKey: s.EncryptionKey,
-				MinShards:     s.MinShards,
-				Sectors: lo.Map(s.Sectors, func(sec slabs.PinnedSector, _ int) core.PinnedSector {
-					return core.PinnedSector{
-						Root:    sec.Root,
-						HostKey: sec.HostKey,
-					}
-				}),
-				Offset: s.Offset,
-				Length: s.Length,
-			}
-		}),
-	}
-
-	return out, siaObj, nil
+	return nil, siaObj, fmt.Errorf("shared object access is unavailable: the siastorage SDK does not expose the object's slab layout or unencrypted data key")
 }
 
 // Stop shuts down the packing loop and waits for it to exit.

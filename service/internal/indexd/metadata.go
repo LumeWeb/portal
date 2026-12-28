@@ -14,18 +14,16 @@ type ObjectMetadata struct {
 	ObjectKey string `json:"objectKey"`
 }
 
-// SetObjectMetadata sets the protocol/key metadata on an SDK object before
-// pinning. PinObject calls Seal(), which encrypts the metadata with the app
-// key and persists it alongside the object's slabs in the indexer.
-func SetObjectMetadata(obj *sdk.Object, protocol, objectKey string) error {
+// SetObjectMetadata returns a copy of obj carrying protocol/key metadata.
+// The fork has no in-place update: pinning this copy persists it with the object's slabs.
+func SetObjectMetadata(obj *sdk.Object, protocol, objectKey string) (*sdk.Object, error) {
 	meta := ObjectMetadata{
 		Protocol:  protocol,
 		ObjectKey: objectKey,
 	}
 	data, err := json.Marshal(meta)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	obj.UpdateMetadata(data)
-	return nil
+	return obj.WithMetadata(data), nil
 }

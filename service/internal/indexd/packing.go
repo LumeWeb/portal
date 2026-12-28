@@ -431,9 +431,10 @@ func uploadSubGroup(ctx context.Context, cfg PackingLoopCfg, group []models.Rent
 		for i, obj := range results {
 			uploadObj := group[objIdx[i]]
 
-			// Embed protocol/key metadata before pinning so the indexer can
-			// attribute the object back to the portal.
-			if err := SetObjectMetadata(&obj, uploadObj.Protocol, uploadObj.ObjectKey); err != nil {
+			// The object ID hashes only its slabs, so metadata does not change
+			// it. Orphan cleanup by obj.ID() still targets this object.
+			objMeta, err := SetObjectMetadata(obj, uploadObj.Protocol, uploadObj.ObjectKey)
+			if err != nil {
 				cfg.Logger.Error("failed to set object metadata",
 					zap.String("objectKey", uploadObj.ObjectKey),
 					zap.Error(err),
@@ -447,8 +448,7 @@ func uploadSubGroup(ctx context.Context, cfg PackingLoopCfg, group []models.Rent
 				continue
 			}
 
-			// Pin the object.
-			if err := cfg.SDK.PinObject(ctx, obj); err != nil {
+			if err := cfg.SDK.PinObject(ctx, objMeta); err != nil {
 				cfg.Logger.Error("failed to pin object",
 					zap.String("objectKey", uploadObj.ObjectKey),
 					zap.Error(err),
@@ -464,8 +464,20 @@ func uploadSubGroup(ctx context.Context, cfg PackingLoopCfg, group []models.Rent
 				continue
 			}
 
-			// Seal the object.
-			sealed := cfg.SDK.SealObject(obj)
+			sealed, err := cfg.SDK.SealObject(objMeta)
+			if err != nil {
+				cfg.Logger.Error("failed to seal object",
+					zap.String("objectKey", uploadObj.ObjectKey),
+					zap.Error(err),
+				)
+				if _, rerr := TransitionState(cfg.Component, ctx, uploadObj.ID, models.RenterObjectStatusPacking, models.RenterObjectStatusStaged); rerr != nil {
+					cfg.Logger.Error("failed to revert packing->staged after seal failure", zap.Uint("id", uploadObj.ID), zap.Error(rerr))
+				}
+				if derr := cfg.SDK.DeleteObject(ctx, obj.ID()); derr != nil {
+					cfg.Logger.Error("failed to delete orphaned SDK object after seal failure", zap.Uint("id", uploadObj.ID), zap.Error(derr))
+				}
+				continue
+			}
 			sealedJSON, err := json.Marshal(sealed)
 			if err != nil {
 				cfg.Logger.Error("failed to marshal sealed object",
@@ -481,7 +493,7 @@ func uploadSubGroup(ctx context.Context, cfg PackingLoopCfg, group []models.Rent
 				continue
 			}
 
-			siaObjectID := obj.ID().String()
+			siaObjectID := objMeta.ID().String()
 
 			// FSM CAS transition: packing -> uploaded with updates.
 			// If rowsAffected=0, the object was deleted during upload.
