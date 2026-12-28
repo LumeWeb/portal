@@ -266,6 +266,33 @@ func TestUploadObjectMultipart_ExistingRecord_RoutesIntoSpace(t *testing.T) {
 	}, opt)
 }
 
+// An in-flight row holds nothing importable, so a retry must get a no-op.
+// Surfacing the typed error there would fail clients still uploading.
+func TestUploadObjectMultipart_InFlightRow_KeepsNoOp(t *testing.T) {
+	slabSize := int64(1024)
+	renter, _, mockStaging, opt := withRenterServiceAndMocks(slabSize)
+
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		require.NoError(tb, ctx.DB().Create(&models.RenterObject{
+			Protocol:   "sia",
+			Bucket:     "sia",
+			ObjectKey:  "inflight.dat",
+			StagingKey: "staging/1",
+			Size:       4,
+			Status:     models.RenterObjectStatusStaged,
+		}).Error)
+
+		content := []byte("hello shared space")
+		params := spaceUploadParams(1, "sia", "inflight.dat", uint64(len(content)), content)
+		require.NoError(tb, renter.UploadObjectMultipart(context.Background(), params))
+
+		var spaces int64
+		require.NoError(tb, ctx.DB().Model(&models.RenterSpace{}).Count(&spaces).Error)
+		assert.Zero(tb, spaces, "the short-circuit must precede space provisioning")
+		assert.Empty(tb, mockStaging.Data, "an in-flight row must not stage again")
+	}, opt)
+}
+
 // TestUploadObjectMultipart_ExistingRecord_ReimportNoOp proves repeating the
 // routed upload pins nothing a second time; a space cannot change an existing
 // data key, so re-import must skip.

@@ -1005,9 +1005,9 @@ func TestRenterService_UploadObject_StagedRowIdempotentSkip(t *testing.T) {
 	}, opt)
 }
 
-// A staged row has no sealed record to import, so a space-routed upload of the
-// same key surfaces ErrKeyRenterObjectNotImportable instead of silent success.
-func TestRenterService_UploadObjectMultipart_StagedRowSurfacesNotImportable(t *testing.T) {
+// A staged row awaits packing, so a space-routed upload of the same key stays a no-op.
+// Failing here would break a client retrying an upload mid-flight.
+func TestRenterService_UploadObjectMultipart_StagedRowStaysNoOp(t *testing.T) {
 	var renter *service.RenterService
 	var mockSDK *svcTesting.MockRenterSDK
 	var mockStaging *svcTesting.MockStagingBackend
@@ -1042,11 +1042,9 @@ func TestRenterService_UploadObjectMultipart_StagedRowSurfacesNotImportable(t *t
 		}
 
 		err := renter.UploadObjectMultipart(context.Background(), params)
-		require.Error(tb, err)
-		assert.True(tb, core.IsRenterErrorType(err, core.ErrKeyRenterObjectNotImportable),
-			"staged row must surface the typed not-importable error, got %v", err)
-		assert.Empty(tb, mockSDK.PinnedObjs, "no pin may be attempted without a sealed record")
-		assert.Nil(tb, mockSDK.SpaceHandle, "the import fails before space provisioning; no space is opened")
+		require.NoError(tb, err)
+		assert.Empty(tb, mockSDK.PinnedObjs, "no pin may be attempted for an in-flight row")
+		assert.Nil(tb, mockSDK.SpaceHandle, "the no-op precedes space provisioning; no space is opened")
 	}, opt)
 }
 

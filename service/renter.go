@@ -675,11 +675,20 @@ func (r *RenterService) UploadObjectMultipart(ctx context.Context, params *core.
 		return core.ErrUploadUserRequired
 	}
 
-	// A row for this key suppresses the space upload; returning nil would report
-	// success with nothing stored in the caller's space. Route by reference:
-	// ImportObjectToSpace pins the sealed record and skips if already present.
-	if r.objectAlreadyUploaded(ctx, bucket, fileName) {
-		return r.ImportObjectToSpace(ctx, params.UserID, bucket, []byte(fileName))
+	// A row for this key suppresses the space upload. Sealed records are routed by reference so that
+	// success means something was stored; staged or packing rows return a no-op, since failing
+	// them would break a client retrying an upload mid-flight.
+	existing, err := r.findRenterObject(ctx, bucket, fileName)
+	if err == nil && existing.Status != models.RenterObjectStatusDeleting {
+		if existing.Status == models.RenterObjectStatusUploaded {
+			return r.ImportObjectToSpace(ctx, params.UserID, bucket, []byte(fileName))
+		}
+		r.Logger().Debug("object in flight for key, skipping multipart upload",
+			zap.String("bucket", bucket),
+			zap.String("objectKey", fileName),
+			zap.String("status", string(existing.Status)),
+		)
+		return nil
 	}
 
 	space, err := r.EnsureSpace(ctx, params.UserID, bucket)
