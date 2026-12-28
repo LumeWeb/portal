@@ -81,7 +81,8 @@ func syncSealedData(ctx context.Context, cfg SyncLoopCfg) error {
 			break
 		}
 
-		for _, ev := range events {
+		failedIdx := -1
+		for i, ev := range events {
 			if ev.Deleted {
 				// The portal manages its own deletion lifecycle. An object
 				// deleted from the indexer may still have a local row if the
@@ -101,7 +102,8 @@ func syncSealedData(ctx context.Context, cfg SyncLoopCfg) error {
 					zap.Stringer("objectID", ev.ID),
 					zap.Error(err),
 				)
-				continue
+				failedIdx = i
+				break
 			}
 			sealedJSON, err := json.Marshal(sealed)
 			if err != nil {
@@ -109,7 +111,8 @@ func syncSealedData(ctx context.Context, cfg SyncLoopCfg) error {
 					zap.Stringer("objectID", ev.ID),
 					zap.Error(err),
 				)
-				continue
+				failedIdx = i
+				break
 			}
 
 			siaObjectID := ev.Object.ID().String()
@@ -120,7 +123,8 @@ func syncSealedData(ctx context.Context, cfg SyncLoopCfg) error {
 					zap.String("siaObjectID", siaObjectID),
 					zap.Error(err),
 				)
-				continue
+				failedIdx = i
+				break
 			}
 
 			// Update the sealed_data for the matching renter_objects row.
@@ -139,7 +143,8 @@ func syncSealedData(ctx context.Context, cfg SyncLoopCfg) error {
 					zap.String("siaObjectID", siaObjectID),
 					zap.Error(err),
 				)
-				continue
+				failedIdx = i
+				break
 			}
 
 			if rowsAffected > 0 {
@@ -147,9 +152,20 @@ func syncSealedData(ctx context.Context, cfg SyncLoopCfg) error {
 			}
 		}
 
-		// Advance the cursor to the last event.
-		last := events[len(events)-1]
-		cursor = last.Cursor()
+		// On a failed event, hold the cursor before it so the next pass
+		// retries it. Otherwise the update is lost silently, and a
+		// persistently failing event stalls the loop until it recovers.
+		if failedIdx >= 0 {
+			if failedIdx > 0 {
+				cursor = events[failedIdx-1].Cursor()
+				if err := setSyncCursor(cfg.Component, cursor); err != nil {
+					return fmt.Errorf("failed to update sync cursor: %w", err)
+				}
+			}
+			break
+		}
+
+		cursor = events[len(events)-1].Cursor()
 		if err := setSyncCursor(cfg.Component, cursor); err != nil {
 			return fmt.Errorf("failed to update sync cursor: %w", err)
 		}
