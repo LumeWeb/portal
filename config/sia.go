@@ -39,23 +39,28 @@ func (s S3StagingConfig) Defaults() map[string]any {
 }
 
 type SiaConfig struct {
-	AppKey        string          `config:"app_key"`
-	URL           string          `config:"url"`
-	Cluster       bool            `config:"cluster"`
-	StagingType   string          `config:"staging_type"`
-	DataShards    uint8           `config:"data_shards"`
-	ParityShards  uint8           `config:"parity_shards"`
-	S3Staging     S3StagingConfig `config:"s3_staging"`
+	AppKey       string          `config:"app_key"`
+	URL          string          `config:"url"`
+	Cluster      bool            `config:"cluster"`
+	StagingType  string          `config:"staging_type"`
+	DataShards   uint8           `config:"data_shards"`
+	ParityShards uint8           `config:"parity_shards"`
+	S3Staging    S3StagingConfig `config:"s3_staging"`
+	// MigrateObjects runs the boot-time space migration pass (provisioning plus
+	// object backfill); disabled by default. The passes are also available as
+	// explicit RenterService calls (ProvisionAllSpaces / MigrateObjectsToSpaces).
+	MigrateObjects bool `config:"migrate_objects"`
 }
 
 func (s SiaConfig) Schema() z.ZogSchema {
 	return z.Struct(z.Shape{
-		"AppKey":     z.String(),
-		"URL":        z.String(),
-		"Cluster":    z.Bool().Default(false),
-		"StagingType": z.String().Default("s3"),
-		"DataShards":   z.UintLike[uint8]().Default(10),
-		"ParityShards": z.UintLike[uint8]().Default(20),
+		"AppKey":         z.String(),
+		"URL":            z.String(),
+		"Cluster":        z.Bool().Default(false),
+		"StagingType":    z.String().Default("s3"),
+		"DataShards":     z.UintLike[uint8]().Default(10),
+		"ParityShards":   z.UintLike[uint8]().Default(20),
+		"MigrateObjects": z.Bool().Default(false),
 	}).TestFunc(func(data any, ctx z.Ctx) bool {
 		s, ok := data.(*SiaConfig)
 		if !ok {
@@ -113,12 +118,13 @@ func (s SiaConfig) Schema() z.ZogSchema {
 
 func (s SiaConfig) Defaults() map[string]interface{} {
 	return map[string]interface{}{
-		"AppKey":       "",
-		"Cluster":      false,
-		"URL":          "",
-		"StagingType":  "s3",
-		"DataShards":   uint8(10),
-		"ParityShards": uint8(20),
-		"S3Staging":    S3StagingConfig{},
+		"AppKey":         "",
+		"Cluster":        false,
+		"URL":            "",
+		"StagingType":    "s3",
+		"DataShards":     uint8(10),
+		"ParityShards":   uint8(20),
+		"S3Staging":      S3StagingConfig{},
+		"MigrateObjects": false,
 	}
 }

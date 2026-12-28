@@ -113,6 +113,18 @@ func (h *MockRenterService) DeleteObject(_ context.Context, bucket string, fileN
 	return nil
 }
 
+// DeleteObjectForUser mocks the DeleteObjectForUser method. The mock has no
+// shared-space backing, so it behaves identically to DeleteObject.
+func (h *MockRenterService) DeleteObjectForUser(_ context.Context, _ uint, bucket string, fileName string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	key := fmt.Sprintf("%s/%s", bucket, fileName)
+	delete(h.uploaded, key)
+
+	return nil
+}
+
 // UploadObjectMultipart mocks the UploadObjectMultipart method.
 func (h *MockRenterService) UploadObjectMultipart(_ context.Context, params *core.MultipartUploadParams) error {
 	h.mu.Lock()

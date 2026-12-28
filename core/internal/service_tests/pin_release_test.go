@@ -55,10 +55,12 @@ func releaseFixture(t *testing.T, protocol string) (func(core.StorageHash) strin
 }
 
 // newRenterSpy creates a testify mock RenterService that accepts artifact
-// deletions and records every call.
+// deletions and records every call. Reclaim routes through DeleteObjectForUser
+// (upload provenance), so both forms are accepted.
 func newRenterSpy(t *testing.T) *coreMocks.MockRenterService {
 	spy := coreMocks.NewMockRenterService(t)
 	spy.On("DeleteObject", mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+	spy.On("DeleteObjectForUser", mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 	return spy
 }
 
@@ -110,8 +112,11 @@ func TestPinService_ReleaseUpload_TwoUsers_SecondUnpinReclaims(t *testing.T) {
 		assert.ErrorIs(tb, err, gorm.ErrRecordNotFound, "upload row must be reclaimed with the last pin")
 
 		require.Len(tb, renterCalls(ctx), 1, "exactly one artifact deletion on reclaim")
-		assert.Equal(tb, protocol, renterCalls(ctx)[0].Arguments[1])
-		assert.Equal(tb, encodedName(hash), renterCalls(ctx)[0].Arguments[2])
+		// Reclaim routes through DeleteObjectForUser (userID first); assert the
+		// trailing arguments so both signatures are covered.
+		call := renterCalls(ctx)[0]
+		assert.Equal(tb, protocol, call.Arguments[len(call.Arguments)-2])
+		assert.Equal(tb, encodedName(hash), call.Arguments[len(call.Arguments)-1])
 	}, opts...)
 }
 
@@ -209,7 +214,7 @@ func renterCalls(ctx coreTesting.TestContext) []mock.Call {
 	}
 	var calls []mock.Call
 	for _, c := range spy.Calls {
-		if c.Method == "DeleteObject" {
+		if c.Method == "DeleteObject" || c.Method == "DeleteObjectForUser" {
 			calls = append(calls, c)
 		}
 	}

@@ -76,9 +76,51 @@ func NewRenterService() (*RenterService, []core.ContextBuilderOption, error) {
 			}
 			return nil
 		}),
+		// Deploy-time space migration pass gated on core.storage.sia.migrate_objects.
+		// Non-fatal: failures are logged loudly and boot continues, so a transient
+		// indexer problem cannot brick startup.
+		core.ContextWithStartupFunc(func(ctx core.Context) error {
+			if !renter.Config().Config().Core.Storage.Sia.MigrateObjects {
+				return nil
+			}
+			if !renter.sdkConfigured {
+				renter.Logger().Warn("migrate_objects is enabled but the indexd SDK is not configured; skipping space migration pass")
+				return nil
+			}
+			renter.runMigrationPass(ctx.GetContext())
+			return nil
+		}),
 	)
 
 	return renter, opts, nil
+}
+
+// runMigrationPass executes the eager provisioning pass followed by the object
+// backfill job. Errors are logged, never fatal.
+func (r *RenterService) runMigrationPass(ctx context.Context) {
+	provStats, err := r.ProvisionAllSpaces(ctx)
+	if err != nil {
+		r.Logger().Error("eager space provisioning pass failed", zap.Error(err))
+	} else {
+		r.Logger().Info("eager space provisioning pass complete",
+			zap.Int("ensured", provStats.Ensured),
+			zap.Int("failed", provStats.Failed),
+		)
+	}
+
+	migStats, err := r.MigrateObjectsToSpaces(ctx)
+	if err != nil {
+		r.Logger().Error("space object migration pass failed", zap.Error(err))
+		return
+	}
+	r.Logger().Info("space object migration pass complete",
+		zap.Int("total", migStats.Total),
+		zap.Int("migrated", migStats.Migrated),
+		zap.Int("skipped_in_space", migStats.SkippedInSpace),
+		zap.Int("reupload_candidates", migStats.ReuploadCandidates),
+		zap.Int("unattributable", migStats.Unattributable),
+		zap.Int("errors", migStats.Errors),
+	)
 }
 
 func (r *RenterService) ID() string {
@@ -418,9 +460,9 @@ func (r *RenterService) pinAndStore(ctx context.Context, obj *sdk.Object, bucket
 	)
 }
 
-// pinAndStoreVia is pinAndStore parameterized by destination: account SDK for the
-// legacy path (params.Space == nil), the space handle otherwise. Metadata embedding,
-// sealing, marshalling, row creation and orphan cleanup stay identical to legacy.
+// pinAndStoreVia is pinAndStore parameterized by destination: the account SDK or
+// a space handle. Metadata embedding, sealing, marshalling, row creation and
+// orphan cleanup stay identical across both.
 func (r *RenterService) pinAndStoreVia(ctx context.Context, obj *sdk.Object, bucket, fileName string, hash []byte, size int64,
 	pin func(context.Context, *sdk.Object) error,
 	cleanup func(context.Context, types.Hash256) error,
@@ -589,8 +631,9 @@ func (r *RenterService) uploadStaged(ctx context.Context, reader io.Reader, buck
 	return nil
 }
 
-// UploadObjectMultipart uploads a large object by streaming from a
-// ReaderFactory. The data is streamed directly into UploadPacked().Add().
+// UploadObjectMultipart streams params.ReaderFactory through the caller's shared
+// space for params.Bucket's protocol (provisioned via EnsureSpace). The legacy
+// nil-space account path is retired; the packing loop serves only UploadObject.
 func (r *RenterService) UploadObjectMultipart(ctx context.Context, params *core.MultipartUploadParams) error {
 	ctx, span := core.TraceMethod(ctx, "RenterService.UploadObjectMultipart")
 	defer span.End()
@@ -598,13 +641,20 @@ func (r *RenterService) UploadObjectMultipart(ctx context.Context, params *core.
 		attribute.String("renter.bucket", params.Bucket),
 		attribute.String("renter.objectKey", params.FileName),
 		attribute.Int64("renter.size", int64(params.Size)),
+		attribute.Int64("renter.userID", int64(params.UserID)),
 	)
 	if err := r.ensureSDK(); err != nil {
 		return err
 	}
 	bucket := params.Bucket
 	fileName := params.FileName
-	size := int64(params.Size)
+
+	// Spaces are keyed per (user, protocol), so an upload without user identity
+	// has no destination. User identity does not flow through context or
+	// StorageUploadRequest; callers must set params.UserID explicitly.
+	if params.UserID == 0 {
+		return core.ErrUploadUserRequired
+	}
 
 	if r.objectAlreadyUploaded(ctx, bucket, fileName) {
 		r.Logger().Debug("object already uploaded, skipping multipart upload",
@@ -614,66 +664,18 @@ func (r *RenterService) UploadObjectMultipart(ctx context.Context, params *core.
 		return nil
 	}
 
-	// Space destination: route the packed upload and pin through the space
-	// handle instead of the account path. This bypasses the staging/packing
-	// loop entirely (the loop uploads via the account SDK, which would put the
-	// bytes in the wrong destination), so small objects go direct too.
-	if params.Space != nil {
-		return r.uploadToSpace(ctx, params)
-	}
-
-	// If the total size is below the slab threshold, stage it.
-	if size > 0 && size < r.slabSize {
-		reader, err := params.ReaderFactory(0, uint(size))
-		if err != nil {
-			return fmt.Errorf("failed to create reader: %w", err)
-		}
-		defer reader.Close()
-		return r.uploadStaged(ctx, reader, bucket, fileName, size, params.Hash)
-	}
-
-	// Stream the entire file through a single Add() call -- UploadPacked
-	// handles internal slab chunking. Multiple Add() calls produce multiple
-	// objects from Finalize, but only objects[0] is persisted, orphaning the
-	// rest on Sia.
-	// For unknown-size (size<=0) streams, pass a large end so the reader
-	// returns all available data; upload.Add reads until EOF regardless.
-	end := uint(size)
-	if size <= 0 {
-		end = ^uint(0) // max uint -- reader returns all available data
-	}
-	reader, err := params.ReaderFactory(0, end)
+	space, err := r.EnsureSpace(ctx, params.UserID, bucket)
 	if err != nil {
-		return fmt.Errorf("failed to create reader: %w", err)
-	}
-	defer reader.Close()
-
-	upload, err := r.sdk.UploadPacked(ctx, r.uploadOpts...)
-	if err != nil {
-		return fmt.Errorf("failed to create packed upload: %w", err)
-	}
-	defer upload.Close()
-
-	totalWritten, err := upload.Add(ctx, reader)
-	if err != nil {
-		return fmt.Errorf("failed to add object to packed upload: %w", err)
+		return fmt.Errorf("failed to ensure space for multipart upload: %w", err)
 	}
 
-	objects, err := upload.Finalize(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to finalize packed upload: %w", err)
-	}
-	if len(objects) == 0 {
-		return fmt.Errorf("packed upload finalized with no objects")
-	}
-
-	return r.pinAndStore(ctx, objects[0], bucket, fileName, params.Hash, totalWritten)
+	return r.uploadToSpace(ctx, params, space)
 }
 
-// uploadToSpace streams params.ReaderFactory into params.Space via a packed upload on the
-// space handle, storing the renter_objects row like legacy. WARNING: sealing stays
-// account-key based, so legacy GetObject/DeleteObject cannot serve space objects yet.
-func (r *RenterService) uploadToSpace(ctx context.Context, params *core.MultipartUploadParams) error {
+// uploadToSpace streams params.ReaderFactory into space via a packed upload and
+// pin on the fork's SharedSpace handle; the renter_objects row matches legacy.
+// Sealing stays account-key based, so reads/deletes need OwnerUserID provenance.
+func (r *RenterService) uploadToSpace(ctx context.Context, params *core.MultipartUploadParams, space *models.RenterSpace) error {
 	ctx, span := core.TraceMethod(ctx, "RenterService.uploadToSpace")
 	defer span.End()
 	span.SetAttributes(
@@ -682,7 +684,7 @@ func (r *RenterService) uploadToSpace(ctx context.Context, params *core.Multipar
 		attribute.Int64("renter.size", int64(params.Size)),
 	)
 
-	seed, err := decodeSpaceSeed(params.Space)
+	seed, err := decodeSpaceSeed(space)
 	if err != nil {
 		return err
 	}
@@ -784,7 +786,61 @@ func (r *RenterService) GetObject(ctx context.Context, bucket string, fileName s
 		dlOpts = append(dlOpts, sdk.WithDownloadRange(uint64(options.Range.Offset), 0))
 	}
 
+	// When the caller supplies the owner (write-once provenance from the upload
+	// row), prefer the owner's shared space for bucket's protocol. The account
+	// path remains fallback for legacy rows and callers without owner context.
+	if options.OwnerUserID != 0 {
+		reader, serr := r.downloadViaSpace(ctx, obj, options.OwnerUserID, bucket, dlOpts)
+		if serr == nil {
+			return reader, nil
+		}
+		r.Logger().Debug("space download unavailable; falling back to account path",
+			zap.Uint("ownerUserID", options.OwnerUserID),
+			zap.String("bucket", bucket),
+			zap.String("objectKey", fileName),
+			zap.Error(serr),
+		)
+	}
+
 	return r.sdk.Download(ctx, obj, dlOpts...)
+}
+
+// downloadViaSpace downloads obj through the shared space handle registered
+// for (ownerUserID, protocol). It returns an error when no registry row exists
+// or the space fetch fails; the caller decides on fallback to the account path.
+func (r *RenterService) downloadViaSpace(ctx context.Context, obj *sdk.Object, ownerUserID uint, protocol string, dlOpts []sdk.DownloadOption) (io.ReadCloser, error) {
+	space, err := r.findSpaceRow(ctx, ownerUserID, protocol)
+	if err != nil {
+		return nil, err
+	}
+	if space == nil {
+		return nil, fmt.Errorf("no space registry row for user %d protocol %q", ownerUserID, protocol)
+	}
+	seed, err := decodeSpaceSeed(space)
+	if err != nil {
+		return nil, err
+	}
+	handle, err := r.sdk.SharedSpace(ctx, seed)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open space handle: %w", err)
+	}
+	return handle.Download(ctx, obj, dlOpts...)
+}
+
+// findSpaceRow returns the renter_spaces registry row for (userID, protocol),
+// or nil when no row exists. Unlike EnsureSpace it never provisions.
+func (r *RenterService) findSpaceRow(ctx context.Context, userID uint, protocol string) (*models.RenterSpace, error) {
+	var row models.RenterSpace
+	err := db.RetryableComponentLock(r, func(db *gorm.DB) *gorm.DB {
+		return db.WithContext(ctx).Where("user_id = ? AND protocol = ?", userID, protocol).First(&row)
+	})
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &row, nil
 }
 
 // GetObjectMetadata returns metadata for an object. This is a local DB query
@@ -822,11 +878,23 @@ func (r *RenterService) GetObjectMetadata(ctx context.Context, bucket string, fi
 // deletion via its own CAS (packing->uploaded) failing and clean up the
 // orphaned SDK object.
 func (r *RenterService) DeleteObject(ctx context.Context, bucket string, fileName string) error {
+	return r.deleteObject(ctx, 0, bucket, fileName)
+}
+
+// DeleteObjectForUser deletes an artifact, routing the indexer-side delete through
+// userID's shared space when a registry row exists for (userID, bucket), else the
+// account path. Staged rows are unaffected (the staging backend is owner-independent).
+func (r *RenterService) DeleteObjectForUser(ctx context.Context, userID uint, bucket string, fileName string) error {
+	return r.deleteObject(ctx, userID, bucket, fileName)
+}
+
+func (r *RenterService) deleteObject(ctx context.Context, ownerUserID uint, bucket string, fileName string) error {
 	ctx, span := core.TraceMethod(ctx, "RenterService.DeleteObject")
 	defer span.End()
 	span.SetAttributes(
 		attribute.String("renter.bucket", bucket),
 		attribute.String("renter.objectKey", fileName),
+		attribute.Int64("renter.ownerUserID", int64(ownerUserID)),
 	)
 	if err := r.ensureSDK(); err != nil {
 		return err
@@ -874,10 +942,11 @@ func (r *RenterService) DeleteObject(ctx context.Context, bucket string, fileNam
 		return fmt.Errorf("failed to delete sia_object record: %w", err)
 	}
 
-	// If uploaded, delete from SDK. siaObjID was parsed before the FSM
-	// transition, so we can use it directly.
+	// If uploaded, delete from the backing store: prefer the owner's space when
+	// provenance is available, fall back to the account path (legacy copies are
+	// retained by the migration job; pre-backfill rows live only there).
 	if siaObj.SiaObjectID != "" {
-		if err := r.sdk.DeleteObject(ctx, siaObjID); err != nil {
+		if err := r.deleteBacking(ctx, ownerUserID, bucket, siaObjID); err != nil {
 			r.Logger().Warn("failed to delete object from SDK",
 				zap.String("siaObjectID", siaObj.SiaObjectID),
 				zap.Error(err),
@@ -895,6 +964,36 @@ func (r *RenterService) DeleteObject(ctx context.Context, bucket string, fileNam
 		}
 	}
 
+	return nil
+}
+
+// deleteBacking removes the indexer object for siaObjID. No registry row means the
+// copy can only live in the account path; a space-path failure is returned so the
+// caller logs it instead of deleting an object that was never there.
+func (r *RenterService) deleteBacking(ctx context.Context, ownerUserID uint, protocol string, siaObjID [32]byte) error {
+	if ownerUserID == 0 {
+		return r.sdk.DeleteObject(ctx, siaObjID)
+	}
+
+	space, err := r.findSpaceRow(ctx, ownerUserID, protocol)
+	if err != nil {
+		return fmt.Errorf("failed to look up space row for user %d protocol %q: %w", ownerUserID, protocol, err)
+	}
+	if space == nil {
+		return r.sdk.DeleteObject(ctx, siaObjID)
+	}
+
+	seed, err := decodeSpaceSeed(space)
+	if err != nil {
+		return fmt.Errorf("failed to decode space seed for user %d protocol %q: %w", ownerUserID, protocol, err)
+	}
+	handle, err := r.sdk.SharedSpace(ctx, seed)
+	if err != nil {
+		return fmt.Errorf("failed to open space handle for user %d protocol %q: %w", ownerUserID, protocol, err)
+	}
+	if err := handle.DeleteObject(ctx, siaObjID); err != nil {
+		return fmt.Errorf("failed to delete object from space for user %d protocol %q: %w", ownerUserID, protocol, err)
+	}
 	return nil
 }
 
@@ -957,6 +1056,206 @@ func (r *RenterService) SharedObject(ctx context.Context, bucket string, fileNam
 	}
 
 	return nil, siaObj, fmt.Errorf("shared object access is unavailable: the siastorage SDK does not expose the object's slab layout or unencrypted data key")
+}
+
+// SpaceProvisionStats reports the outcome of ProvisionAllSpaces.
+type SpaceProvisionStats struct {
+	Ensured int // (user, protocol) pairs whose space is registered after the pass
+	Failed  int // pairs where provisioning or lookup failed (logged, not fatal)
+}
+
+// ProvisionAllSpaces ensures a space for every (user, protocol) pair that already
+// has an upload row. Per-pair failures are logged and counted, never fatal; re-runs
+// are cheap idempotent EnsureSpace lookups.
+func (r *RenterService) ProvisionAllSpaces(ctx context.Context) (SpaceProvisionStats, error) {
+	ctx, span := core.TraceMethod(ctx, "RenterService.ProvisionAllSpaces")
+	defer span.End()
+	if err := r.ensureSDK(); err != nil {
+		return SpaceProvisionStats{}, err
+	}
+
+	type uploadPair struct {
+		UserID   uint
+		Protocol string
+	}
+
+	var pairs []uploadPair
+	if err := db.RetryableComponentLock(r, func(db *gorm.DB) *gorm.DB {
+		return db.WithContext(ctx).Model(&models.Upload{}).
+			Select("DISTINCT user_id, protocol").
+			Where("user_id > 0 AND protocol <> ''").
+			Find(&pairs)
+	}); err != nil {
+		return SpaceProvisionStats{}, fmt.Errorf("failed to enumerate upload pairs: %w", err)
+	}
+
+	stats := SpaceProvisionStats{}
+	for _, pair := range pairs {
+		if _, err := r.EnsureSpace(ctx, pair.UserID, pair.Protocol); err != nil {
+			stats.Failed++
+			r.Logger().Warn("eager space provisioning failed",
+				zap.Uint("userID", pair.UserID),
+				zap.String("protocol", pair.Protocol),
+				zap.Error(err))
+			continue
+		}
+		stats.Ensured++
+	}
+	return stats, nil
+}
+
+// ObjectMigrationStats reports the outcome of MigrateObjectsToSpaces.
+type ObjectMigrationStats struct {
+	Total              int // upload rows walked
+	Migrated           int // objects pinned into the owner's space during this run
+	SkippedInSpace     int // objects already present in the owner's space (idempotent re-run)
+	ReuploadCandidates int // uploaded rows with empty sealed_data — cannot be reconstructed; need re-upload
+	Unattributable     int // rows without user provenance, unknown protocol, or undecodable hash
+	Errors             int // per-row failures (logged; the run continues)
+}
+
+// errUnattributable marks upload rows that cannot be attributed to any user's
+// space (no provenance, unregistered protocol, undecodable hash).
+var errUnattributable = errors.New("upload row cannot be attributed to a user space")
+
+// MigrateObjectsToSpaces walks uploads rows and re-pins each object into its owner's
+// space (key via EncodeFileName(hash), data reconstructed from SealedData). Account-
+// side copies are retained deliberately: read/delete fallbacks still reference them.
+func (r *RenterService) MigrateObjectsToSpaces(ctx context.Context) (ObjectMigrationStats, error) {
+	ctx, span := core.TraceMethod(ctx, "RenterService.MigrateObjectsToSpaces")
+	defer span.End()
+	if err := r.ensureSDK(); err != nil {
+		return ObjectMigrationStats{}, err
+	}
+
+	const batchSize = 500
+	stats := ObjectMigrationStats{}
+	var lastID uint
+	for {
+		var batch []models.Upload
+		if err := db.RetryableComponentLock(r, func(db *gorm.DB) *gorm.DB {
+			return db.WithContext(ctx).Where("id > ?", lastID).Order("id ASC").Limit(batchSize).Find(&batch)
+		}); err != nil {
+			return stats, fmt.Errorf("failed to walk uploads: %w", err)
+		}
+		if len(batch) == 0 {
+			break
+		}
+		for i := range batch {
+			upload := batch[i]
+			lastID = upload.ID
+			stats.Total++
+			if err := r.migrateUploadToSpace(ctx, &upload, &stats); err != nil {
+				if errors.Is(err, errUnattributable) {
+					stats.Unattributable++
+					r.Logger().Warn("upload row cannot be attributed to a user space; skipped",
+						zap.Uint("upload_id", upload.ID),
+						zap.String("protocol", upload.Protocol))
+					continue
+				}
+				stats.Errors++
+				r.Logger().Warn("space migration failed for upload",
+					zap.Uint("upload_id", upload.ID),
+					zap.String("protocol", upload.Protocol),
+					zap.Error(err))
+			}
+		}
+		if len(batch) < batchSize {
+			break
+		}
+	}
+	return stats, nil
+}
+
+// migrateUploadToSpace migrates a single uploads row into its owner's space.
+func (r *RenterService) migrateUploadToSpace(ctx context.Context, upload *models.Upload, stats *ObjectMigrationStats) error {
+	if upload.UserID == 0 {
+		return fmt.Errorf("%w: no user provenance", errUnattributable)
+	}
+	sproto := core.GetProtocol(upload.Protocol)
+	if sproto == nil {
+		return fmt.Errorf("%w: protocol %q is not registered", errUnattributable, upload.Protocol)
+	}
+	storageProto, ok := sproto.(core.StorageProtocol)
+	if !ok {
+		return fmt.Errorf("%w: protocol %q does not implement core.StorageProtocol", errUnattributable, upload.Protocol)
+	}
+
+	storageHash := core.NewStorageHashFromMultihash(upload.Hash, upload.CIDType, nil)
+	if storageHash == nil {
+		return fmt.Errorf("%w: hash is not a valid multihash", errUnattributable)
+	}
+	objectKey := storageProto.EncodeFileName(storageHash)
+
+	var siaObj models.RenterObject
+	err := db.RetryableComponentLock(r, func(db *gorm.DB) *gorm.DB {
+		return db.WithContext(ctx).Where("protocol = ? AND object_key = ?", upload.Protocol, objectKey).First(&siaObj)
+	})
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			r.Logger().Debug("no renter_objects row for upload; skipped",
+				zap.Uint("upload_id", upload.ID),
+				zap.String("protocol", upload.Protocol),
+				zap.String("object_key", objectKey))
+			return nil
+		}
+		return fmt.Errorf("failed to look up renter_objects row: %w", err)
+	}
+
+	if siaObj.Status != models.RenterObjectStatusUploaded {
+		r.Logger().Debug("renter_objects row is not uploaded; left to the packing loop",
+			zap.Uint("upload_id", upload.ID),
+			zap.String("status", string(siaObj.Status)))
+		return nil
+	}
+
+	if len(siaObj.SealedData) == 0 {
+		stats.ReuploadCandidates++
+		r.Logger().Warn("renter_objects row has empty sealed_data; counted as re-upload candidate",
+			zap.Uint("upload_id", upload.ID),
+			zap.String("object_key", objectKey))
+		return nil
+	}
+
+	var sealed sdk.SealedObject
+	if err := json.Unmarshal(siaObj.SealedData, &sealed); err != nil {
+		return fmt.Errorf("failed to unmarshal sealed_data: %w", err)
+	}
+	obj, err := r.sdk.UnsealObject(sealed)
+	if err != nil {
+		return fmt.Errorf("failed to reconstruct object from sealed data: %w", err)
+	}
+
+	space, err := r.EnsureSpace(ctx, upload.UserID, upload.Protocol)
+	if err != nil {
+		return fmt.Errorf("failed to ensure space: %w", err)
+	}
+	seed, err := decodeSpaceSeed(space)
+	if err != nil {
+		return err
+	}
+	handle, err := r.sdk.SharedSpace(ctx, seed)
+	if err != nil {
+		return fmt.Errorf("failed to open space handle: %w", err)
+	}
+
+	// Idempotency: skip objects already pinned in the space. A failed lookup is
+	// treated as "not present" and pinning proceeds (the fork upserts on
+	// replace, so a redundant pin is harmless).
+	if _, err := handle.Object(ctx, obj.ID()); err == nil {
+		stats.SkippedInSpace++
+		return nil
+	}
+	if err := handle.PinObject(ctx, obj); err != nil {
+		return fmt.Errorf("failed to pin object into space: %w", err)
+	}
+	stats.Migrated++
+	r.Logger().Debug("migrated object into owner's space",
+		zap.Uint("upload_id", upload.ID),
+		zap.Uint("userID", upload.UserID),
+		zap.String("protocol", upload.Protocol),
+		zap.String("siaObjectID", siaObj.SiaObjectID))
+	return nil
 }
 
 // Stop shuts down the packing loop and waits for it to exit.

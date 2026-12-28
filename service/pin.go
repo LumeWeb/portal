@@ -533,7 +533,7 @@ func (p *PinServiceDefault) ReleaseUpload(ctx context.Context, uploadID uint) er
 		if renter == nil {
 			p.Logger().Warn("renter service unavailable; artifact not reclaimed",
 				zap.String("protocol", upload.Protocol), zap.Uint("upload_id", upload.ID))
-		} else if err := renter.DeleteObject(ctx, storageProto.Name(), storageProto.EncodeFileName(storageHash)); err != nil {
+		} else if err := renter.DeleteObjectForUser(ctx, upload.UserID, storageProto.Name(), storageProto.EncodeFileName(storageHash)); err != nil {
 			p.Logger().Error("failed to reclaim artifact",
 				zap.String("protocol", upload.Protocol), zap.Uint("upload_id", upload.ID), zap.Error(err))
 		}

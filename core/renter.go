@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"io"
 	"time"
 
@@ -13,19 +14,21 @@ const RENTER_SERVICE = "renter"
 type ReaderFactory func(start uint, end uint) (io.ReadCloser, error)
 type UploadIDHandler func(uploadID string)
 
+// ErrUploadUserRequired is returned when a multipart upload lacks params.UserID.
+// Shared spaces are keyed per (user, protocol), so anonymous callers have no
+// destination; user identity does not flow through context or StorageUploadRequest.
+var ErrUploadUserRequired = errors.New("multipart upload requires a user identity (params.UserID) for space provisioning")
+
 type MultipartUploadParams struct {
 	ReaderFactory ReaderFactory
-	Bucket        string
-	FileName      string
-	Size          uint64
-	Hash          []byte // multihash bytes for dedup lookup
-	// Space targets the upload at a user's shared space (indexd spaces). When
-	// nil, the legacy account path is used and must remain byte-identical.
-	// When set, the packed upload and pin go through the fork's SharedSpace
-	// handle for this space (space-key sealing is handled inside the fork
-	// bindings, not re-implemented here). SpaceKeySeed must hold the 32-byte
-	// hex-encoded seed of the space registered in RenterSpace.
-	Space *models.RenterSpace
+	// UserID identifies the uploading portal user; every multipart upload routes
+	// through that user's shared space for Bucket's protocol (provisioned via
+	// RenterService.EnsureSpace). Uploads without a user are rejected.
+	UserID   uint
+	Bucket   string
+	FileName string
+	Size     uint64
+	Hash     []byte // multihash bytes for dedup lookup
 }
 
 // DownloadRange specifies a byte range for partial object downloads.
@@ -39,6 +42,10 @@ type DownloadRange struct {
 // DownloadOptions configures object download behavior.
 type DownloadOptions struct {
 	Range *DownloadRange
+	// OwnerUserID, when non-zero, makes the renter prefer the owner's shared space
+	// for bucket's protocol when a renter_spaces row exists; it falls back to the
+	// account path otherwise (legacy pre-backfill rows, lookup failure, zero value).
+	OwnerUserID uint
 }
 
 // ObjectMetadata represents metadata for a stored object.
@@ -94,6 +101,10 @@ type RenterService interface {
 	// concurrent first calls settling on one row via (user_id, protocol).
 	EnsureSpace(ctx context.Context, userID uint, protocol string) (*models.RenterSpace, error)
 	DeleteObject(ctx context.Context, bucket string, fileName string) error
+	// DeleteObjectForUser deletes an artifact via userID's shared space when a
+	// renter_spaces row exists for (userID, bucket), else the account path. Used by
+	// reclaim flows carrying upload provenance; staged rows are unaffected.
+	DeleteObjectForUser(ctx context.Context, userID uint, bucket string, fileName string) error
 	SlabSize(ctx context.Context) (uint64, error)
 	SharedObject(ctx context.Context, bucket string, fileName string) (*SharedObject, *models.RenterObject, error)
 
