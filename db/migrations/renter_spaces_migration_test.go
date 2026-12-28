@@ -16,10 +16,9 @@ import (
 
 const renterSpacesMigration = "20261227120000_renter_spaces.sql"
 
-// TestRenterSpaceMigration runs the renter_spaces migration up
-// and down in isolation (only this file in the goose FS) against in-memory
-// SQLite, then proves UNIQUE(user_id, protocol) rejects a duplicate
-// registration.
+// TestRenterSpaceMigration runs the renter_spaces migration up and down in
+// isolation against in-memory SQLite, then proves uniqueness covers live rows
+// only: a duplicate active pair is rejected, a soft-deleted one is not.
 func TestRenterSpaceMigration(t *testing.T) {
 	content, err := fs.ReadFile(GetSQLite(), renterSpacesMigration)
 	require.NoError(t, err)
@@ -47,7 +46,16 @@ func TestRenterSpaceMigration(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = sqlDB.Exec(`INSERT INTO renter_spaces (user_id, protocol, space_public_key, space_key_seed) VALUES (1, 'sia', 'other-pubkey', 'other-seed')`)
-	assert.Error(t, err, "duplicate (user_id, protocol) must be rejected")
+	assert.Error(t, err, "duplicate active (user_id, protocol) must be rejected")
+
+	_, err = sqlDB.Exec(`UPDATE renter_spaces SET deleted_at = '2026-01-01 00:00:00' WHERE id = 1`)
+	require.NoError(t, err)
+
+	_, err = sqlDB.Exec(`INSERT INTO renter_spaces (user_id, protocol, space_public_key, space_key_seed) VALUES (1, 'sia', 'reprovisioned-pubkey', 'reprovisioned-seed')`)
+	assert.NoError(t, err, "soft-deleted row must free the pair for re-provisioning")
+
+	_, err = sqlDB.Exec(`INSERT INTO renter_spaces (user_id, protocol, space_public_key, space_key_seed) VALUES (1, 'sia', 'third-pubkey', 'third-seed')`)
+	assert.Error(t, err, "second active row must still be rejected")
 
 	err = goose.RunContext(ctx, "down", sqlDB, ".")
 	require.NoError(t, err)
