@@ -233,6 +233,119 @@ func TestUploadObjectMultipart_SpaceDestination_LargeDirect(t *testing.T) {
 	}, opt)
 }
 
+// TestUploadObjectMultipart_ExistingRecord_RoutesIntoSpace proves a space-routed
+// upload over an existing sealed record pins into the requesting user's space
+// instead of returning nil with nothing stored.
+func TestUploadObjectMultipart_ExistingRecord_RoutesIntoSpace(t *testing.T) {
+	slabSize := int64(1024)
+	renter, mockSDK, mockStaging, opt := withRenterServiceAndMocks(slabSize)
+
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		insertImportableObject(tb, ctx, "legacy-sealed.dat")
+		handleUser1, handleUser2 := importSetup(tb, ctx, renter, mockSDK)
+
+		content := []byte("hello shared space")
+		params := spaceUploadParams(1, "sia", "legacy-sealed.dat", uint64(len(content)), content)
+		require.NoError(tb, renter.UploadObjectMultipart(context.Background(), params))
+
+		assert.Len(tb, handleUser1.PinnedObjs, 1, "the object must be pinned into the requesting user's space")
+		assert.Empty(tb, handleUser2.PinnedObjs, "the other registered space must stay untouched")
+		assert.Nil(tb, handleUser1.Upload, "routing by reference must not run a packed upload")
+		assert.Zero(tb, mockSDK.Upload.AddCallCount, "no account-path upload may run")
+		assert.Empty(tb, mockStaging.Data, "nothing may be staged")
+		assert.Zero(tb, mockSDK.CreateSpaceCalls, "the registered space must be reused")
+
+		pinned := handleUser1.PinnedObjs[0]
+		inSpace, err := handleUser1.Object(context.Background(), pinned.ID())
+		require.NoError(tb, err)
+		require.NotNil(tb, inSpace)
+
+		var rows int64
+		require.NoError(tb, ctx.DB().Model(&models.RenterObject{}).Count(&rows).Error)
+		assert.EqualValues(tb, 1, rows, "routing by reference must not create renter_objects rows")
+	}, opt)
+}
+
+// An in-flight row holds nothing importable, so a retry must get a no-op.
+// Surfacing the typed error there would fail clients still uploading.
+func TestUploadObjectMultipart_InFlightRow_KeepsNoOp(t *testing.T) {
+	slabSize := int64(1024)
+	renter, _, mockStaging, opt := withRenterServiceAndMocks(slabSize)
+
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		require.NoError(tb, ctx.DB().Create(&models.RenterObject{
+			Protocol:   "sia",
+			Bucket:     "sia",
+			ObjectKey:  "inflight.dat",
+			StagingKey: "staging/1",
+			Size:       4,
+			Status:     models.RenterObjectStatusStaged,
+		}).Error)
+
+		content := []byte("hello shared space")
+		params := spaceUploadParams(1, "sia", "inflight.dat", uint64(len(content)), content)
+		require.NoError(tb, renter.UploadObjectMultipart(context.Background(), params))
+
+		var spaces int64
+		require.NoError(tb, ctx.DB().Model(&models.RenterSpace{}).Count(&spaces).Error)
+		assert.Zero(tb, spaces, "the short-circuit must precede space provisioning")
+		assert.Empty(tb, mockStaging.Data, "an in-flight row must not stage again")
+	}, opt)
+}
+
+// TestUploadObjectMultipart_ExistingRecord_ReimportNoOp proves repeating the
+// routed upload pins nothing a second time; a space cannot change an existing
+// data key, so re-import must skip.
+func TestUploadObjectMultipart_ExistingRecord_ReimportNoOp(t *testing.T) {
+	slabSize := int64(1024)
+	renter, mockSDK, _, opt := withRenterServiceAndMocks(slabSize)
+
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		insertImportableObject(tb, ctx, "retry-sealed.dat")
+		handleUser1, _ := importSetup(tb, ctx, renter, mockSDK)
+
+		content := []byte("hello shared space")
+		params := spaceUploadParams(1, "sia", "retry-sealed.dat", uint64(len(content)), content)
+		require.NoError(tb, renter.UploadObjectMultipart(context.Background(), params))
+		require.NoError(tb, renter.UploadObjectMultipart(context.Background(), params))
+
+		assert.Len(tb, handleUser1.PinnedObjs, 1, "the retry must not pin a second time")
+		assert.Empty(tb, handleUser1.DeletedIDs, "routing by reference must never delete")
+
+		var rows int64
+		require.NoError(tb, ctx.DB().Model(&models.RenterObject{}).Count(&rows).Error)
+		assert.EqualValues(tb, 1, rows, "the retry must not create renter_objects rows")
+	}, opt)
+}
+
+// TestUploadObject_AccountPath_ExistingRecordDedupeUnchanged pins the account
+// path's current contract: an existing row short-circuits UploadObject with nil,
+// without staging, SDK uploads, or space provisioning.
+func TestUploadObject_AccountPath_ExistingRecordDedupeUnchanged(t *testing.T) {
+	slabSize := int64(1024)
+	renter, mockSDK, mockStaging, opt := withRenterServiceAndMocks(slabSize)
+
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		insertImportableObject(tb, ctx, "acct-dedupe.dat")
+		require.NoError(tb, renter.UploadObject(context.Background(), bytes.NewReader([]byte("12345")), "sia", "acct-dedupe.dat", []byte("hash")))
+		assert.Empty(tb, mockStaging.Data, "the staged path must not re-stage a deduped key")
+
+		insertImportableObject(tb, ctx, "acct-direct.dat")
+		require.NoError(tb, renter.UploadObject(context.Background(), bytes.NewReader(bytes.Repeat([]byte("z"), int(slabSize))), "sia", "acct-direct.dat", []byte("hash")))
+
+		assert.Zero(tb, mockSDK.Upload.AddCallCount, "the direct path must not upload a deduped key")
+		assert.Empty(tb, mockSDK.PinnedObjs, "no account pin may run for a deduped key")
+
+		var spaces int64
+		require.NoError(tb, ctx.DB().Model(&models.RenterSpace{}).Count(&spaces).Error)
+		assert.Zero(tb, spaces, "the account path must not provision spaces")
+
+		var rows int64
+		require.NoError(tb, ctx.DB().Model(&models.RenterObject{}).Count(&rows).Error)
+		assert.EqualValues(tb, 2, rows, "dedupe must not create renter_objects rows")
+	}, opt)
+}
+
 // spaceUploadParams builds MultipartUploadParams carrying the caller's user
 // identity (the service provisions the space internally via EnsureSpace).
 func spaceUploadParams(userID uint, bucket, fileName string, size uint64, data []byte) *core.MultipartUploadParams {

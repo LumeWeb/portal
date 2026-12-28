@@ -675,10 +675,18 @@ func (r *RenterService) UploadObjectMultipart(ctx context.Context, params *core.
 		return core.ErrUploadUserRequired
 	}
 
-	if r.objectAlreadyUploaded(ctx, bucket, fileName) {
-		r.Logger().Debug("object already uploaded, skipping multipart upload",
+	// A row for this key suppresses the space upload. Sealed records are routed by reference so that
+	// success means something was stored; staged or packing rows return a no-op, since failing
+	// them would break a client retrying an upload mid-flight.
+	existing, err := r.findRenterObject(ctx, bucket, fileName)
+	if err == nil && existing.Status != models.RenterObjectStatusDeleting {
+		if existing.Status == models.RenterObjectStatusUploaded {
+			return r.ImportObjectToSpace(ctx, params.UserID, bucket, []byte(fileName))
+		}
+		r.Logger().Debug("object in flight for key, skipping multipart upload",
 			zap.String("bucket", bucket),
 			zap.String("objectKey", fileName),
+			zap.String("status", string(existing.Status)),
 		)
 		return nil
 	}
@@ -1275,6 +1283,114 @@ func (r *RenterService) migrateUploadToSpace(ctx context.Context, upload *models
 		zap.String("protocol", upload.Protocol),
 		zap.String("siaObjectID", siaObj.SiaObjectID))
 	return nil
+}
+
+// importableSealedObject reports obj's sealed record when it can be reconstructed for
+// import: uploaded status with a payload that parses. A corrupt payload reports false so
+// callers fall back to upload; ObjectStored shares it, so the probe cannot drift.
+func importableSealedObject(obj *models.RenterObject) (sdk.SealedObject, bool) {
+	if obj == nil || obj.Status != models.RenterObjectStatusUploaded || len(obj.SealedData) == 0 {
+		return sdk.SealedObject{}, false
+	}
+	var sealed sdk.SealedObject
+	if err := json.Unmarshal(obj.SealedData, &sealed); err != nil {
+		return sdk.SealedObject{}, false
+	}
+	return sealed, true
+}
+
+// ImportObjectToSpace pins a stored object into userID's space for protocol from its
+// sealed record, reconstructed with the app key. It moves no bytes through an upload
+// and deletes nothing; the renter_objects row is only read.
+func (r *RenterService) ImportObjectToSpace(ctx context.Context, userID uint, protocol string, objectKey []byte) error {
+	ctx, span := core.TraceMethod(ctx, "RenterService.ImportObjectToSpace")
+	defer span.End()
+	span.SetAttributes(
+		attribute.Int64("renter.userID", int64(userID)),
+		attribute.String("renter.protocol", protocol),
+		attribute.String("renter.objectKey", string(objectKey)),
+	)
+	if err := r.ensureSDK(); err != nil {
+		return err
+	}
+	if userID == 0 {
+		return core.ErrUploadUserRequired
+	}
+
+	siaObj, err := r.findSiaObject(ctx, protocol, string(objectKey))
+	if err != nil {
+		return fmt.Errorf("failed to look up renter_objects row: %w", err)
+	}
+	if siaObj == nil {
+		return core.NewRenterError(core.ErrKeyRenterObjectNotImportable,
+			fmt.Errorf("no renter_objects row for protocol %q object key %q", protocol, string(objectKey)))
+	}
+	sealed, importable := importableSealedObject(siaObj)
+	if !importable {
+		return core.NewRenterError(core.ErrKeyRenterObjectNotImportable,
+			fmt.Errorf("renter_objects row for protocol %q object key %q is not importable (status %q, sealed_data %d bytes)",
+				protocol, string(objectKey), siaObj.Status, len(siaObj.SealedData)))
+	}
+
+	obj, err := r.sdk.UnsealObject(sealed)
+	if err != nil {
+		return fmt.Errorf("failed to reconstruct object from sealed data: %w", err)
+	}
+
+	space, err := r.EnsureSpace(ctx, userID, protocol)
+	if err != nil {
+		return fmt.Errorf("failed to ensure space: %w", err)
+	}
+	seed, err := decodeSpaceSeed(space)
+	if err != nil {
+		return err
+	}
+	handle, err := r.sdk.SharedSpace(ctx, seed)
+	if err != nil {
+		return fmt.Errorf("failed to open space handle: %w", err)
+	}
+
+	// Idempotency: a space cannot change an existing object's data key
+	// (ErrObjectKeyMismatch), so an object already present must not be re-pinned.
+	// A failed lookup proceeds to pin, mirroring the migrate path.
+	if _, err := handle.Object(ctx, obj.ID()); err == nil {
+		r.Logger().Debug("object already in target space; import skipped",
+			zap.Uint("userID", userID),
+			zap.String("protocol", protocol),
+			zap.String("objectKey", string(objectKey)),
+		)
+		return nil
+	}
+	if err := handle.PinObject(ctx, obj); err != nil {
+		return fmt.Errorf("failed to pin object into space: %w", err)
+	}
+	r.Logger().Info("imported stored object into user space",
+		zap.Uint("userID", userID),
+		zap.String("protocol", protocol),
+		zap.String("objectKey", string(objectKey)),
+	)
+	return nil
+}
+
+// ObjectStored reports whether (protocol, objectKey) has a sealed record that
+// ImportObjectToSpace can reconstruct: uploaded status with non-empty sealed_data.
+// Read-only; callers use it to choose upload versus import.
+func (r *RenterService) ObjectStored(ctx context.Context, protocol string, objectKey []byte) (bool, error) {
+	ctx, span := core.TraceMethod(ctx, "RenterService.ObjectStored")
+	defer span.End()
+	span.SetAttributes(
+		attribute.String("renter.protocol", protocol),
+		attribute.String("renter.objectKey", string(objectKey)),
+	)
+	if err := r.ensureSDK(); err != nil {
+		return false, err
+	}
+	siaObj, err := r.findSiaObject(ctx, protocol, string(objectKey))
+	if err != nil {
+		return false, fmt.Errorf("failed to look up renter_objects row: %w", err)
+	}
+	_, stored := importableSealedObject(siaObj)
+	return stored, nil
 }
 
 // Stop shuts down the packing loop and waits for it to exit.

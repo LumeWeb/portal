@@ -14,7 +14,7 @@ const RENTER_SERVICE = "renter"
 type ReaderFactory func(start uint, end uint) (io.ReadCloser, error)
 type UploadIDHandler func(uploadID string)
 
-// ErrUploadUserRequired is returned when a multipart upload lacks params.UserID.
+// ErrUploadUserRequired is returned when a space-routed operation lacks user identity.
 // Shared spaces are keyed per (user, protocol), so anonymous callers have no
 // destination; user identity does not flow through context or StorageUploadRequest.
 var ErrUploadUserRequired = errors.New("multipart upload requires a user identity (params.UserID) for space provisioning")
@@ -105,6 +105,13 @@ type RenterService interface {
 	// renter_spaces row exists for (userID, bucket), else the account path. Used by
 	// reclaim flows carrying upload provenance; staged rows are unaffected.
 	DeleteObjectForUser(ctx context.Context, userID uint, bucket string, fileName string) error
+	// ImportObjectToSpace pins a stored object into userID's space for protocol from
+	// its sealed record, reconstructed with the app key. It moves no bytes through an
+	// upload and deletes nothing; objects already in that space are skipped.
+	ImportObjectToSpace(ctx context.Context, userID uint, protocol string, objectKey []byte) error
+	// ObjectStored reports whether an importable sealed record exists for
+	// (protocol, objectKey); true exactly when ImportObjectToSpace would proceed.
+	ObjectStored(ctx context.Context, protocol string, objectKey []byte) (bool, error)
 	SlabSize(ctx context.Context) (uint64, error)
 	SharedObject(ctx context.Context, bucket string, fileName string) (*SharedObject, *models.RenterObject, error)
 

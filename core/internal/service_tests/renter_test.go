@@ -925,7 +925,8 @@ func TestRenterService_UploadObject_IdempotentSkip(t *testing.T) {
 	}, opt)
 }
 
-// Regression: multipart upload of same key should be idempotent.
+// Regression: a repeated multipart upload routes by reference into the caller's
+// space; the object is already there, so nothing pins a second time.
 func TestRenterService_UploadObjectMultipart_IdempotentSkip(t *testing.T) {
 	var renter *service.RenterService
 	var mockSDK *svcTesting.MockRenterSDK
@@ -936,6 +937,7 @@ func TestRenterService_UploadObjectMultipart_IdempotentSkip(t *testing.T) {
 	mockSDK = sdkMock
 
 	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		mockSDK.SpaceHandle = &svcTesting.MockSpaceHandle{Objects: map[types.Hash256]*sdk.Object{}}
 		data := bytes.Repeat([]byte("b"), int(slabSize*2))
 		params := &core.MultipartUploadParams{
 			ReaderFactory: func(start, end uint) (io.ReadCloser, error) {
@@ -953,7 +955,10 @@ func TestRenterService_UploadObjectMultipart_IdempotentSkip(t *testing.T) {
 		require.NotNil(tb, mockSDK.SpaceHandle)
 		assert.Len(tb, mockSDK.SpaceHandle.PinnedObjs, 1)
 
-		// Second upload should skip.
+		// Model the seal round-trip: unsealing reconstructs the pinned object.
+		mockSDK.UnsealObj = mockSDK.SpaceHandle.PinnedObjs[0]
+
+		// Second upload routes by reference; the object is already in the space.
 		err = renter.UploadObjectMultipart(context.Background(), params)
 		require.NoError(tb, err, "duplicate multipart upload should be idempotent")
 		assert.Len(tb, mockSDK.SpaceHandle.PinnedObjs, 1, "should not pin a second object")
@@ -1000,9 +1005,9 @@ func TestRenterService_UploadObject_StagedRowIdempotentSkip(t *testing.T) {
 	}, opt)
 }
 
-// Regression: same scenario for UploadObjectMultipart — a staged row should
-// cause an idempotent skip, not a duplicate key error on Create().
-func TestRenterService_UploadObjectMultipart_StagedRowIdempotentSkip(t *testing.T) {
+// A staged row awaits packing, so a space-routed upload of the same key stays a no-op.
+// Failing here would break a client retrying an upload mid-flight.
+func TestRenterService_UploadObjectMultipart_StagedRowStaysNoOp(t *testing.T) {
 	var renter *service.RenterService
 	var mockSDK *svcTesting.MockRenterSDK
 	var mockStaging *svcTesting.MockStagingBackend
@@ -1037,9 +1042,9 @@ func TestRenterService_UploadObjectMultipart_StagedRowIdempotentSkip(t *testing.
 		}
 
 		err := renter.UploadObjectMultipart(context.Background(), params)
-		require.NoError(tb, err, "multipart upload with existing staged row should be idempotent")
-		assert.Empty(tb, mockSDK.PinnedObjs, "should not pin when a staged row already exists")
-		assert.Nil(tb, mockSDK.SpaceHandle, "skip happens before space provisioning; no space may be opened")
+		require.NoError(tb, err)
+		assert.Empty(tb, mockSDK.PinnedObjs, "no pin may be attempted for an in-flight row")
+		assert.Nil(tb, mockSDK.SpaceHandle, "the no-op precedes space provisioning; no space is opened")
 	}, opt)
 }
 
