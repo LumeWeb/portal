@@ -1276,14 +1276,18 @@ func (r *RenterService) migrateUploadToSpace(ctx context.Context, upload *models
 	return nil
 }
 
-// importableSealedData reports the sealed record of obj when it can be reconstructed
-// for import: uploaded status with non-empty sealed_data. ObjectStored and
-// ImportObjectToSpace share this predicate so the probe cannot drift from the import.
-func importableSealedData(obj *models.RenterObject) ([]byte, bool) {
+// importableSealedObject reports obj's sealed record when it can be reconstructed for
+// import: uploaded status with a payload that parses. A corrupt payload reports false so
+// callers fall back to upload; ObjectStored shares it, so the probe cannot drift.
+func importableSealedObject(obj *models.RenterObject) (sdk.SealedObject, bool) {
 	if obj == nil || obj.Status != models.RenterObjectStatusUploaded || len(obj.SealedData) == 0 {
-		return nil, false
+		return sdk.SealedObject{}, false
 	}
-	return obj.SealedData, true
+	var sealed sdk.SealedObject
+	if err := json.Unmarshal(obj.SealedData, &sealed); err != nil {
+		return sdk.SealedObject{}, false
+	}
+	return sealed, true
 }
 
 // ImportObjectToSpace pins a stored object into userID's space for protocol from its
@@ -1312,17 +1316,13 @@ func (r *RenterService) ImportObjectToSpace(ctx context.Context, userID uint, pr
 		return core.NewRenterError(core.ErrKeyRenterObjectNotImportable,
 			fmt.Errorf("no renter_objects row for protocol %q object key %q", protocol, string(objectKey)))
 	}
-	sealedData, importable := importableSealedData(siaObj)
+	sealed, importable := importableSealedObject(siaObj)
 	if !importable {
 		return core.NewRenterError(core.ErrKeyRenterObjectNotImportable,
 			fmt.Errorf("renter_objects row for protocol %q object key %q is not importable (status %q, sealed_data %d bytes)",
 				protocol, string(objectKey), siaObj.Status, len(siaObj.SealedData)))
 	}
 
-	var sealed sdk.SealedObject
-	if err := json.Unmarshal(sealedData, &sealed); err != nil {
-		return fmt.Errorf("failed to unmarshal sealed_data: %w", err)
-	}
 	obj, err := r.sdk.UnsealObject(sealed)
 	if err != nil {
 		return fmt.Errorf("failed to reconstruct object from sealed data: %w", err)
@@ -1380,7 +1380,7 @@ func (r *RenterService) ObjectStored(ctx context.Context, protocol string, objec
 	if err != nil {
 		return false, fmt.Errorf("failed to look up renter_objects row: %w", err)
 	}
-	_, stored := importableSealedData(siaObj)
+	_, stored := importableSealedObject(siaObj)
 	return stored, nil
 }
 

@@ -160,6 +160,39 @@ func TestImportObjectToSpace_NoSealedRecord_TypedError(t *testing.T) {
 	}, opt)
 }
 
+// TestImportObjectToSpace_CorruptSealedData_NotImportable proves a payload that does not
+// parse reports as absent from the probe, so a caller uploads instead of taking an import
+// branch that cannot succeed, and no space is provisioned for it.
+func TestImportObjectToSpace_CorruptSealedData_NotImportable(t *testing.T) {
+	slabSize := int64(1024)
+	renter, _, _, opt := withRenterServiceAndMocks(slabSize)
+
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		require.NoError(tb, ctx.DB().Create(&models.RenterObject{
+			Protocol:    "sia",
+			Bucket:      "sia",
+			ObjectKey:   "corrupt.dat",
+			SiaObjectID: strings.Repeat("ef", 32),
+			SealedData:  datatypes.JSON([]byte(`{"encryptedDataKey":`)),
+			Size:        8,
+			Status:      models.RenterObjectStatusUploaded,
+		}).Error)
+
+		stored, err := renter.ObjectStored(context.Background(), "sia", []byte("corrupt.dat"))
+		require.NoError(tb, err)
+		assert.False(tb, stored, "a payload that does not parse must report as not stored")
+
+		err = renter.ImportObjectToSpace(context.Background(), 1, "sia", []byte("corrupt.dat"))
+		require.Error(tb, err)
+		assert.True(tb, core.IsRenterErrorType(err, core.ErrKeyRenterObjectNotImportable),
+			"corrupt payload must surface the typed error, got %v", err)
+
+		var spaces int64
+		require.NoError(tb, ctx.DB().Model(&models.RenterSpace{}).Count(&spaces).Error)
+		assert.Zero(tb, spaces, "a corrupt record must not provision a space")
+	}, opt)
+}
+
 // TestImportObjectToSpace_RequiresUserIdentity proves the identity guard fires
 // before any space provisioning: userID 0 has no destination space.
 func TestImportObjectToSpace_RequiresUserIdentity(t *testing.T) {
