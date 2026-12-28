@@ -158,7 +158,7 @@ type MockRenterService_CreateBucketIfNotExists_Call struct {
 
 // CreateBucketIfNotExists is a helper method to define mock.On call
 //   - bucket string
-func (_e *MockRenterService_Expecter) CreateBucketIfNotExists(bucket any) *MockRenterService_CreateBucketIfNotExists_Call {
+func (_e *MockRenterService_Expecter) CreateBucketIfNotExists(bucket interface{}) *MockRenterService_CreateBucketIfNotExists_Call {
 	return &MockRenterService_CreateBucketIfNotExists_Call{Call: _e.mock.On("CreateBucketIfNotExists", bucket)}
 }
 
@@ -257,7 +257,7 @@ type MockRenterService_DeleteObject_Call struct {
 //   - ctx context.Context
 //   - bucket string
 //   - fileName string
-func (_e *MockRenterService_Expecter) DeleteObject(ctx any, bucket any, fileName any) *MockRenterService_DeleteObject_Call {
+func (_e *MockRenterService_Expecter) DeleteObject(ctx interface{}, bucket interface{}, fileName interface{}) *MockRenterService_DeleteObject_Call {
 	return &MockRenterService_DeleteObject_Call{Call: _e.mock.On("DeleteObject", ctx, bucket, fileName)}
 }
 
@@ -294,6 +294,75 @@ func (_c *MockRenterService_DeleteObject_Call) RunAndReturn(run func(ctx context
 	return _c
 }
 
+// DeleteObjectForUser provides a mock function for the type MockRenterService
+func (_mock *MockRenterService) DeleteObjectForUser(ctx context.Context, userID uint, bucket string, fileName string) error {
+	ret := _mock.Called(ctx, userID, bucket, fileName)
+
+	if len(ret) == 0 {
+		panic("no return value specified for DeleteObjectForUser")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, uint, string, string) error); ok {
+		r0 = returnFunc(ctx, userID, bucket, fileName)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// MockRenterService_DeleteObjectForUser_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'DeleteObjectForUser'
+type MockRenterService_DeleteObjectForUser_Call struct {
+	*mock.Call
+}
+
+// DeleteObjectForUser is a helper method to define mock.On call
+//   - ctx context.Context
+//   - userID uint
+//   - bucket string
+//   - fileName string
+func (_e *MockRenterService_Expecter) DeleteObjectForUser(ctx interface{}, userID interface{}, bucket interface{}, fileName interface{}) *MockRenterService_DeleteObjectForUser_Call {
+	return &MockRenterService_DeleteObjectForUser_Call{Call: _e.mock.On("DeleteObjectForUser", ctx, userID, bucket, fileName)}
+}
+
+func (_c *MockRenterService_DeleteObjectForUser_Call) Run(run func(ctx context.Context, userID uint, bucket string, fileName string)) *MockRenterService_DeleteObjectForUser_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 uint
+		if args[1] != nil {
+			arg1 = args[1].(uint)
+		}
+		var arg2 string
+		if args[2] != nil {
+			arg2 = args[2].(string)
+		}
+		var arg3 string
+		if args[3] != nil {
+			arg3 = args[3].(string)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+			arg3,
+		)
+	})
+	return _c
+}
+
+func (_c *MockRenterService_DeleteObjectForUser_Call) Return(err error) *MockRenterService_DeleteObjectForUser_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *MockRenterService_DeleteObjectForUser_Call) RunAndReturn(run func(ctx context.Context, userID uint, bucket string, fileName string) error) *MockRenterService_DeleteObjectForUser_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // DeleteObjectMetadata provides a mock function for the type MockRenterService
 func (_mock *MockRenterService) DeleteObjectMetadata(ctx context.Context, bucket string, fileName string) error {
 	ret := _mock.Called(ctx, bucket, fileName)
@@ -320,7 +389,7 @@ type MockRenterService_DeleteObjectMetadata_Call struct {
 //   - ctx context.Context
 //   - bucket string
 //   - fileName string
-func (_e *MockRenterService_Expecter) DeleteObjectMetadata(ctx any, bucket any, fileName any) *MockRenterService_DeleteObjectMetadata_Call {
+func (_e *MockRenterService_Expecter) DeleteObjectMetadata(ctx interface{}, bucket interface{}, fileName interface{}) *MockRenterService_DeleteObjectMetadata_Call {
 	return &MockRenterService_DeleteObjectMetadata_Call{Call: _e.mock.On("DeleteObjectMetadata", ctx, bucket, fileName)}
 }
 
@@ -353,6 +422,80 @@ func (_c *MockRenterService_DeleteObjectMetadata_Call) Return(err error) *MockRe
 }
 
 func (_c *MockRenterService_DeleteObjectMetadata_Call) RunAndReturn(run func(ctx context.Context, bucket string, fileName string) error) *MockRenterService_DeleteObjectMetadata_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// EnsureSpace provides a mock function for the type MockRenterService
+func (_mock *MockRenterService) EnsureSpace(ctx context.Context, userID uint, protocol string) (*models.RenterSpace, error) {
+	ret := _mock.Called(ctx, userID, protocol)
+
+	if len(ret) == 0 {
+		panic("no return value specified for EnsureSpace")
+	}
+
+	var r0 *models.RenterSpace
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, uint, string) (*models.RenterSpace, error)); ok {
+		return returnFunc(ctx, userID, protocol)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, uint, string) *models.RenterSpace); ok {
+		r0 = returnFunc(ctx, userID, protocol)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*models.RenterSpace)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, uint, string) error); ok {
+		r1 = returnFunc(ctx, userID, protocol)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockRenterService_EnsureSpace_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'EnsureSpace'
+type MockRenterService_EnsureSpace_Call struct {
+	*mock.Call
+}
+
+// EnsureSpace is a helper method to define mock.On call
+//   - ctx context.Context
+//   - userID uint
+//   - protocol string
+func (_e *MockRenterService_Expecter) EnsureSpace(ctx interface{}, userID interface{}, protocol interface{}) *MockRenterService_EnsureSpace_Call {
+	return &MockRenterService_EnsureSpace_Call{Call: _e.mock.On("EnsureSpace", ctx, userID, protocol)}
+}
+
+func (_c *MockRenterService_EnsureSpace_Call) Run(run func(ctx context.Context, userID uint, protocol string)) *MockRenterService_EnsureSpace_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 uint
+		if args[1] != nil {
+			arg1 = args[1].(uint)
+		}
+		var arg2 string
+		if args[2] != nil {
+			arg2 = args[2].(string)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+		)
+	})
+	return _c
+}
+
+func (_c *MockRenterService_EnsureSpace_Call) Return(renterSpace *models.RenterSpace, err error) *MockRenterService_EnsureSpace_Call {
+	_c.Call.Return(renterSpace, err)
+	return _c
+}
+
+func (_c *MockRenterService_EnsureSpace_Call) RunAndReturn(run func(ctx context.Context, userID uint, protocol string) (*models.RenterSpace, error)) *MockRenterService_EnsureSpace_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -395,7 +538,7 @@ type MockRenterService_GetObject_Call struct {
 //   - bucket string
 //   - fileName string
 //   - options core.DownloadOptions
-func (_e *MockRenterService_Expecter) GetObject(ctx any, bucket any, fileName any, options any) *MockRenterService_GetObject_Call {
+func (_e *MockRenterService_Expecter) GetObject(ctx interface{}, bucket interface{}, fileName interface{}, options interface{}) *MockRenterService_GetObject_Call {
 	return &MockRenterService_GetObject_Call{Call: _e.mock.On("GetObject", ctx, bucket, fileName, options)}
 }
 
@@ -474,7 +617,7 @@ type MockRenterService_GetObjectMetadata_Call struct {
 //   - ctx context.Context
 //   - bucket string
 //   - fileName string
-func (_e *MockRenterService_Expecter) GetObjectMetadata(ctx any, bucket any, fileName any) *MockRenterService_GetObjectMetadata_Call {
+func (_e *MockRenterService_Expecter) GetObjectMetadata(ctx interface{}, bucket interface{}, fileName interface{}) *MockRenterService_GetObjectMetadata_Call {
 	return &MockRenterService_GetObjectMetadata_Call{Call: _e.mock.On("GetObjectMetadata", ctx, bucket, fileName)}
 }
 
@@ -555,6 +698,75 @@ func (_c *MockRenterService_ID_Call) RunAndReturn(run func() string) *MockRenter
 	return _c
 }
 
+// ImportObjectToSpace provides a mock function for the type MockRenterService
+func (_mock *MockRenterService) ImportObjectToSpace(ctx context.Context, userID uint, protocol string, objectKey []byte) error {
+	ret := _mock.Called(ctx, userID, protocol, objectKey)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ImportObjectToSpace")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, uint, string, []byte) error); ok {
+		r0 = returnFunc(ctx, userID, protocol, objectKey)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// MockRenterService_ImportObjectToSpace_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ImportObjectToSpace'
+type MockRenterService_ImportObjectToSpace_Call struct {
+	*mock.Call
+}
+
+// ImportObjectToSpace is a helper method to define mock.On call
+//   - ctx context.Context
+//   - userID uint
+//   - protocol string
+//   - objectKey []byte
+func (_e *MockRenterService_Expecter) ImportObjectToSpace(ctx interface{}, userID interface{}, protocol interface{}, objectKey interface{}) *MockRenterService_ImportObjectToSpace_Call {
+	return &MockRenterService_ImportObjectToSpace_Call{Call: _e.mock.On("ImportObjectToSpace", ctx, userID, protocol, objectKey)}
+}
+
+func (_c *MockRenterService_ImportObjectToSpace_Call) Run(run func(ctx context.Context, userID uint, protocol string, objectKey []byte)) *MockRenterService_ImportObjectToSpace_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 uint
+		if args[1] != nil {
+			arg1 = args[1].(uint)
+		}
+		var arg2 string
+		if args[2] != nil {
+			arg2 = args[2].(string)
+		}
+		var arg3 []byte
+		if args[3] != nil {
+			arg3 = args[3].([]byte)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+			arg3,
+		)
+	})
+	return _c
+}
+
+func (_c *MockRenterService_ImportObjectToSpace_Call) Return(err error) *MockRenterService_ImportObjectToSpace_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *MockRenterService_ImportObjectToSpace_Call) RunAndReturn(run func(ctx context.Context, userID uint, protocol string, objectKey []byte) error) *MockRenterService_ImportObjectToSpace_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // Logger provides a mock function for the type MockRenterService
 func (_mock *MockRenterService) Logger() *core.Logger {
 	ret := _mock.Called()
@@ -601,6 +813,78 @@ func (_c *MockRenterService_Logger_Call) RunAndReturn(run func() *core.Logger) *
 	return _c
 }
 
+// ObjectStored provides a mock function for the type MockRenterService
+func (_mock *MockRenterService) ObjectStored(ctx context.Context, protocol string, objectKey []byte) (bool, error) {
+	ret := _mock.Called(ctx, protocol, objectKey)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ObjectStored")
+	}
+
+	var r0 bool
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, []byte) (bool, error)); ok {
+		return returnFunc(ctx, protocol, objectKey)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, []byte) bool); ok {
+		r0 = returnFunc(ctx, protocol, objectKey)
+	} else {
+		r0 = ret.Get(0).(bool)
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, string, []byte) error); ok {
+		r1 = returnFunc(ctx, protocol, objectKey)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockRenterService_ObjectStored_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ObjectStored'
+type MockRenterService_ObjectStored_Call struct {
+	*mock.Call
+}
+
+// ObjectStored is a helper method to define mock.On call
+//   - ctx context.Context
+//   - protocol string
+//   - objectKey []byte
+func (_e *MockRenterService_Expecter) ObjectStored(ctx interface{}, protocol interface{}, objectKey interface{}) *MockRenterService_ObjectStored_Call {
+	return &MockRenterService_ObjectStored_Call{Call: _e.mock.On("ObjectStored", ctx, protocol, objectKey)}
+}
+
+func (_c *MockRenterService_ObjectStored_Call) Run(run func(ctx context.Context, protocol string, objectKey []byte)) *MockRenterService_ObjectStored_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 string
+		if args[1] != nil {
+			arg1 = args[1].(string)
+		}
+		var arg2 []byte
+		if args[2] != nil {
+			arg2 = args[2].([]byte)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+		)
+	})
+	return _c
+}
+
+func (_c *MockRenterService_ObjectStored_Call) Return(b bool, err error) *MockRenterService_ObjectStored_Call {
+	_c.Call.Return(b, err)
+	return _c
+}
+
+func (_c *MockRenterService_ObjectStored_Call) RunAndReturn(run func(ctx context.Context, protocol string, objectKey []byte) (bool, error)) *MockRenterService_ObjectStored_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // SetConfig provides a mock function for the type MockRenterService
 func (_mock *MockRenterService) SetConfig(cfg config.Manager) {
 	_mock.Called(cfg)
@@ -614,7 +898,7 @@ type MockRenterService_SetConfig_Call struct {
 
 // SetConfig is a helper method to define mock.On call
 //   - cfg config.Manager
-func (_e *MockRenterService_Expecter) SetConfig(cfg any) *MockRenterService_SetConfig_Call {
+func (_e *MockRenterService_Expecter) SetConfig(cfg interface{}) *MockRenterService_SetConfig_Call {
 	return &MockRenterService_SetConfig_Call{Call: _e.mock.On("SetConfig", cfg)}
 }
 
@@ -654,7 +938,7 @@ type MockRenterService_SetContext_Call struct {
 
 // SetContext is a helper method to define mock.On call
 //   - ctx core.Context
-func (_e *MockRenterService_Expecter) SetContext(ctx any) *MockRenterService_SetContext_Call {
+func (_e *MockRenterService_Expecter) SetContext(ctx interface{}) *MockRenterService_SetContext_Call {
 	return &MockRenterService_SetContext_Call{Call: _e.mock.On("SetContext", ctx)}
 }
 
@@ -694,7 +978,7 @@ type MockRenterService_SetDB_Call struct {
 
 // SetDB is a helper method to define mock.On call
 //   - db *gorm.DB
-func (_e *MockRenterService_Expecter) SetDB(db any) *MockRenterService_SetDB_Call {
+func (_e *MockRenterService_Expecter) SetDB(db interface{}) *MockRenterService_SetDB_Call {
 	return &MockRenterService_SetDB_Call{Call: _e.mock.On("SetDB", db)}
 }
 
@@ -734,7 +1018,7 @@ type MockRenterService_SetLogger_Call struct {
 
 // SetLogger is a helper method to define mock.On call
 //   - logger *core.Logger
-func (_e *MockRenterService_Expecter) SetLogger(logger any) *MockRenterService_SetLogger_Call {
+func (_e *MockRenterService_Expecter) SetLogger(logger interface{}) *MockRenterService_SetLogger_Call {
 	return &MockRenterService_SetLogger_Call{Call: _e.mock.On("SetLogger", logger)}
 }
 
@@ -806,7 +1090,7 @@ type MockRenterService_SharedObject_Call struct {
 //   - ctx context.Context
 //   - bucket string
 //   - fileName string
-func (_e *MockRenterService_Expecter) SharedObject(ctx any, bucket any, fileName any) *MockRenterService_SharedObject_Call {
+func (_e *MockRenterService_Expecter) SharedObject(ctx interface{}, bucket interface{}, fileName interface{}) *MockRenterService_SharedObject_Call {
 	return &MockRenterService_SharedObject_Call{Call: _e.mock.On("SharedObject", ctx, bucket, fileName)}
 }
 
@@ -876,7 +1160,7 @@ type MockRenterService_SlabSize_Call struct {
 
 // SlabSize is a helper method to define mock.On call
 //   - ctx context.Context
-func (_e *MockRenterService_Expecter) SlabSize(ctx any) *MockRenterService_SlabSize_Call {
+func (_e *MockRenterService_Expecter) SlabSize(ctx interface{}) *MockRenterService_SlabSize_Call {
 	return &MockRenterService_SlabSize_Call{Call: _e.mock.On("SlabSize", ctx)}
 }
 
@@ -946,7 +1230,7 @@ type MockRenterService_UploadExists_Call struct {
 //   - ctx context.Context
 //   - bucket string
 //   - fileName string
-func (_e *MockRenterService_Expecter) UploadExists(ctx any, bucket any, fileName any) *MockRenterService_UploadExists_Call {
+func (_e *MockRenterService_Expecter) UploadExists(ctx interface{}, bucket interface{}, fileName interface{}) *MockRenterService_UploadExists_Call {
 	return &MockRenterService_UploadExists_Call{Call: _e.mock.On("UploadExists", ctx, bucket, fileName)}
 }
 
@@ -1011,7 +1295,7 @@ type MockRenterService_UploadObject_Call struct {
 //   - bucket string
 //   - fileName string
 //   - hash []byte
-func (_e *MockRenterService_Expecter) UploadObject(ctx any, file any, bucket any, fileName any, hash any) *MockRenterService_UploadObject_Call {
+func (_e *MockRenterService_Expecter) UploadObject(ctx interface{}, file interface{}, bucket interface{}, fileName interface{}, hash interface{}) *MockRenterService_UploadObject_Call {
 	return &MockRenterService_UploadObject_Call{Call: _e.mock.On("UploadObject", ctx, file, bucket, fileName, hash)}
 }
 
@@ -1083,7 +1367,7 @@ type MockRenterService_UploadObjectMultipart_Call struct {
 // UploadObjectMultipart is a helper method to define mock.On call
 //   - ctx context.Context
 //   - params *core.MultipartUploadParams
-func (_e *MockRenterService_Expecter) UploadObjectMultipart(ctx any, params any) *MockRenterService_UploadObjectMultipart_Call {
+func (_e *MockRenterService_Expecter) UploadObjectMultipart(ctx interface{}, params interface{}) *MockRenterService_UploadObjectMultipart_Call {
 	return &MockRenterService_UploadObjectMultipart_Call{Call: _e.mock.On("UploadObjectMultipart", ctx, params)}
 }
 
@@ -1111,290 +1395,6 @@ func (_c *MockRenterService_UploadObjectMultipart_Call) Return(err error) *MockR
 }
 
 func (_c *MockRenterService_UploadObjectMultipart_Call) RunAndReturn(run func(ctx context.Context, params *core.MultipartUploadParams) error) *MockRenterService_UploadObjectMultipart_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
-// EnsureSpace provides a mock function for the type MockRenterService
-func (_mock *MockRenterService) EnsureSpace(ctx context.Context, userID uint, protocol string) (*models.RenterSpace, error) {
-	ret := _mock.Called(ctx, userID, protocol)
-
-	if len(ret) == 0 {
-		panic("no return value specified for EnsureSpace")
-	}
-
-	var r0 *models.RenterSpace
-	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, uint, string) (*models.RenterSpace, error)); ok {
-		return returnFunc(ctx, userID, protocol)
-	}
-	if returnFunc, ok := ret.Get(0).(func(context.Context, uint, string) *models.RenterSpace); ok {
-		r0 = returnFunc(ctx, userID, protocol)
-	} else {
-		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(*models.RenterSpace)
-		}
-	}
-	if returnFunc, ok := ret.Get(1).(func(context.Context, uint, string) error); ok {
-		r1 = returnFunc(ctx, userID, protocol)
-	} else {
-		r1 = ret.Error(1)
-	}
-	return r0, r1
-}
-
-// MockRenterService_EnsureSpace_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'EnsureSpace'
-type MockRenterService_EnsureSpace_Call struct {
-	*mock.Call
-}
-
-// EnsureSpace is a helper method to define mock.On call
-//   - ctx context.Context
-//   - userID uint
-//   - protocol string
-func (_e *MockRenterService_Expecter) EnsureSpace(ctx any, userID any, protocol any) *MockRenterService_EnsureSpace_Call {
-	return &MockRenterService_EnsureSpace_Call{Call: _e.mock.On("EnsureSpace", ctx, userID, protocol)}
-}
-
-func (_c *MockRenterService_EnsureSpace_Call) Run(run func(ctx context.Context, userID uint, protocol string)) *MockRenterService_EnsureSpace_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 context.Context
-		if args[0] != nil {
-			arg0 = args[0].(context.Context)
-		}
-		var arg1 uint
-		if args[1] != nil {
-			arg1 = args[1].(uint)
-		}
-		var arg2 string
-		if args[2] != nil {
-			arg2 = args[2].(string)
-		}
-		run(
-			arg0,
-			arg1,
-			arg2,
-		)
-	})
-	return _c
-}
-
-func (_c *MockRenterService_EnsureSpace_Call) Return(spaceRegistry *models.RenterSpace, err error) *MockRenterService_EnsureSpace_Call {
-	_c.Call.Return(spaceRegistry, err)
-	return _c
-}
-
-func (_c *MockRenterService_EnsureSpace_Call) RunAndReturn(run func(ctx context.Context, userID uint, protocol string) (*models.RenterSpace, error)) *MockRenterService_EnsureSpace_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
-// DeleteObjectForUser provides a mock function for the type MockRenterService
-func (_mock *MockRenterService) DeleteObjectForUser(ctx context.Context, userID uint, bucket string, fileName string) error {
-	ret := _mock.Called(ctx, userID, bucket, fileName)
-
-	if len(ret) == 0 {
-		panic("no return value specified for DeleteObjectForUser")
-	}
-
-	var r0 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, uint, string, string) error); ok {
-		r0 = returnFunc(ctx, userID, bucket, fileName)
-	} else {
-		r0 = ret.Error(0)
-	}
-	return r0
-}
-
-// MockRenterService_DeleteObjectForUser_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'DeleteObjectForUser'
-type MockRenterService_DeleteObjectForUser_Call struct {
-	*mock.Call
-}
-
-// DeleteObjectForUser is a helper method to define mock.On call
-//   - ctx context.Context
-//   - userID uint
-//   - bucket string
-//   - fileName string
-func (_e *MockRenterService_Expecter) DeleteObjectForUser(ctx any, userID any, bucket any, fileName any) *MockRenterService_DeleteObjectForUser_Call {
-	return &MockRenterService_DeleteObjectForUser_Call{Call: _e.mock.On("DeleteObjectForUser", ctx, userID, bucket, fileName)}
-}
-
-func (_c *MockRenterService_DeleteObjectForUser_Call) Run(run func(ctx context.Context, userID uint, bucket string, fileName string)) *MockRenterService_DeleteObjectForUser_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 context.Context
-		if args[0] != nil {
-			arg0 = args[0].(context.Context)
-		}
-		var arg1 uint
-		if args[1] != nil {
-			arg1 = args[1].(uint)
-		}
-		var arg2 string
-		if args[2] != nil {
-			arg2 = args[2].(string)
-		}
-		var arg3 string
-		if args[3] != nil {
-			arg3 = args[3].(string)
-		}
-		run(
-			arg0,
-			arg1,
-			arg2,
-			arg3,
-		)
-	})
-	return _c
-}
-
-func (_c *MockRenterService_DeleteObjectForUser_Call) Return(err error) *MockRenterService_DeleteObjectForUser_Call {
-	_c.Call.Return(err)
-	return _c
-}
-
-func (_c *MockRenterService_DeleteObjectForUser_Call) RunAndReturn(run func(ctx context.Context, userID uint, bucket string, fileName string) error) *MockRenterService_DeleteObjectForUser_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
-// ImportObjectToSpace provides a mock function for the type MockRenterService
-func (_mock *MockRenterService) ImportObjectToSpace(ctx context.Context, userID uint, protocol string, objectKey []byte) error {
-	ret := _mock.Called(ctx, userID, protocol, objectKey)
-
-	if len(ret) == 0 {
-		panic("no return value specified for ImportObjectToSpace")
-	}
-
-	var r0 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, uint, string, []byte) error); ok {
-		r0 = returnFunc(ctx, userID, protocol, objectKey)
-	} else {
-		r0 = ret.Error(0)
-	}
-	return r0
-}
-
-// MockRenterService_ImportObjectToSpace_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ImportObjectToSpace'
-type MockRenterService_ImportObjectToSpace_Call struct {
-	*mock.Call
-}
-
-// ImportObjectToSpace is a helper method to define mock.On call
-//   - ctx context.Context
-//   - userID uint
-//   - protocol string
-//   - objectKey []byte
-func (_e *MockRenterService_Expecter) ImportObjectToSpace(ctx any, userID any, protocol any, objectKey any) *MockRenterService_ImportObjectToSpace_Call {
-	return &MockRenterService_ImportObjectToSpace_Call{Call: _e.mock.On("ImportObjectToSpace", ctx, userID, protocol, objectKey)}
-}
-
-func (_c *MockRenterService_ImportObjectToSpace_Call) Run(run func(ctx context.Context, userID uint, protocol string, objectKey []byte)) *MockRenterService_ImportObjectToSpace_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 context.Context
-		if args[0] != nil {
-			arg0 = args[0].(context.Context)
-		}
-		var arg1 uint
-		if args[1] != nil {
-			arg1 = args[1].(uint)
-		}
-		var arg2 string
-		if args[2] != nil {
-			arg2 = args[2].(string)
-		}
-		var arg3 []byte
-		if args[3] != nil {
-			arg3 = args[3].([]byte)
-		}
-		run(
-			arg0,
-			arg1,
-			arg2,
-			arg3,
-		)
-	})
-	return _c
-}
-
-func (_c *MockRenterService_ImportObjectToSpace_Call) Return(err error) *MockRenterService_ImportObjectToSpace_Call {
-	_c.Call.Return(err)
-	return _c
-}
-
-func (_c *MockRenterService_ImportObjectToSpace_Call) RunAndReturn(run func(ctx context.Context, userID uint, protocol string, objectKey []byte) error) *MockRenterService_ImportObjectToSpace_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
-// ObjectStored provides a mock function for the type MockRenterService
-func (_mock *MockRenterService) ObjectStored(ctx context.Context, protocol string, objectKey []byte) (bool, error) {
-	ret := _mock.Called(ctx, protocol, objectKey)
-
-	if len(ret) == 0 {
-		panic("no return value specified for ObjectStored")
-	}
-
-	var r0 bool
-	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string, []byte) (bool, error)); ok {
-		return returnFunc(ctx, protocol, objectKey)
-	}
-	if returnFunc, ok := ret.Get(0).(func(context.Context, string, []byte) bool); ok {
-		r0 = returnFunc(ctx, protocol, objectKey)
-	} else {
-		r0 = ret.Get(0).(bool)
-	}
-	if returnFunc, ok := ret.Get(1).(func(context.Context, string, []byte) error); ok {
-		r1 = returnFunc(ctx, protocol, objectKey)
-	} else {
-		r1 = ret.Error(1)
-	}
-	return r0, r1
-}
-
-// MockRenterService_ObjectStored_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ObjectStored'
-type MockRenterService_ObjectStored_Call struct {
-	*mock.Call
-}
-
-// ObjectStored is a helper method to define mock.On call
-//   - ctx context.Context
-//   - protocol string
-//   - objectKey []byte
-func (_e *MockRenterService_Expecter) ObjectStored(ctx any, protocol any, objectKey any) *MockRenterService_ObjectStored_Call {
-	return &MockRenterService_ObjectStored_Call{Call: _e.mock.On("ObjectStored", ctx, protocol, objectKey)}
-}
-
-func (_c *MockRenterService_ObjectStored_Call) Run(run func(ctx context.Context, protocol string, objectKey []byte)) *MockRenterService_ObjectStored_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 context.Context
-		if args[0] != nil {
-			arg0 = args[0].(context.Context)
-		}
-		var arg1 string
-		if args[1] != nil {
-			arg1 = args[1].(string)
-		}
-		var arg2 []byte
-		if args[2] != nil {
-			arg2 = args[2].([]byte)
-		}
-		run(
-			arg0,
-			arg1,
-			arg2,
-		)
-	})
-	return _c
-}
-
-func (_c *MockRenterService_ObjectStored_Call) Return(b bool, err error) *MockRenterService_ObjectStored_Call {
-	_c.Call.Return(b, err)
-	return _c
-}
-
-func (_c *MockRenterService_ObjectStored_Call) RunAndReturn(run func(ctx context.Context, protocol string, objectKey []byte) (bool, error)) *MockRenterService_ObjectStored_Call {
 	_c.Call.Return(run)
 	return _c
 }

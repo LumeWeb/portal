@@ -113,7 +113,7 @@ type MockManager_BulkSet_Call struct {
 // BulkSet is a helper method to define mock.On call
 //   - ctx context.Context
 //   - updates map[string]any
-func (_e *MockManager_Expecter) BulkSet(ctx any, updates any) *MockManager_BulkSet_Call {
+func (_e *MockManager_Expecter) BulkSet(ctx interface{}, updates interface{}) *MockManager_BulkSet_Call {
 	return &MockManager_BulkSet_Call{Call: _e.mock.On("BulkSet", ctx, updates)}
 }
 
@@ -170,7 +170,7 @@ type MockManager_BulkSetAtomic_Call struct {
 // BulkSetAtomic is a helper method to define mock.On call
 //   - ctx context.Context
 //   - updates map[string]any
-func (_e *MockManager_Expecter) BulkSetAtomic(ctx any, updates any) *MockManager_BulkSetAtomic_Call {
+func (_e *MockManager_Expecter) BulkSetAtomic(ctx interface{}, updates interface{}) *MockManager_BulkSetAtomic_Call {
 	return &MockManager_BulkSetAtomic_Call{Call: _e.mock.On("BulkSetAtomic", ctx, updates)}
 }
 
@@ -361,7 +361,7 @@ type MockManager_ConfigureAPI_Call struct {
 // ConfigureAPI is a helper method to define mock.On call
 //   - pluginName string
 //   - cfg APIConfig
-func (_e *MockManager_Expecter) ConfigureAPI(pluginName any, cfg any) *MockManager_ConfigureAPI_Call {
+func (_e *MockManager_Expecter) ConfigureAPI(pluginName interface{}, cfg interface{}) *MockManager_ConfigureAPI_Call {
 	return &MockManager_ConfigureAPI_Call{Call: _e.mock.On("ConfigureAPI", pluginName, cfg)}
 }
 
@@ -418,7 +418,7 @@ type MockManager_ConfigureProtocol_Call struct {
 // ConfigureProtocol is a helper method to define mock.On call
 //   - pluginName string
 //   - cfg ProtocolConfig
-func (_e *MockManager_Expecter) ConfigureProtocol(pluginName any, cfg any) *MockManager_ConfigureProtocol_Call {
+func (_e *MockManager_Expecter) ConfigureProtocol(pluginName interface{}, cfg interface{}) *MockManager_ConfigureProtocol_Call {
 	return &MockManager_ConfigureProtocol_Call{Call: _e.mock.On("ConfigureProtocol", pluginName, cfg)}
 }
 
@@ -476,7 +476,7 @@ type MockManager_ConfigureService_Call struct {
 //   - pluginName string
 //   - serviceName string
 //   - cfg ServiceConfig
-func (_e *MockManager_Expecter) ConfigureService(pluginName any, serviceName any, cfg any) *MockManager_ConfigureService_Call {
+func (_e *MockManager_Expecter) ConfigureService(pluginName interface{}, serviceName interface{}, cfg interface{}) *MockManager_ConfigureService_Call {
 	return &MockManager_ConfigureService_Call{Call: _e.mock.On("ConfigureService", pluginName, serviceName, cfg)}
 }
 
@@ -526,7 +526,7 @@ type MockManager_Delete_Call struct {
 
 // Delete is a helper method to define mock.On call
 //   - key string
-func (_e *MockManager_Expecter) Delete(key any) *MockManager_Delete_Call {
+func (_e *MockManager_Expecter) Delete(key interface{}) *MockManager_Delete_Call {
 	return &MockManager_Delete_Call{Call: _e.mock.On("Delete", key)}
 }
 
@@ -679,11 +679,11 @@ func (_c *MockManager_DisableValidation_Call) RunAndReturn(run func()) *MockMana
 // EnableSync provides a mock function for the type MockManager
 func (_mock *MockManager) EnableSync(opts ...configmanager.ConfigOption) error {
 	// configmanager.ConfigOption
-	_va := make([]any, len(opts))
+	_va := make([]interface{}, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []any
+	var _ca []interface{}
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
 
@@ -707,9 +707,9 @@ type MockManager_EnableSync_Call struct {
 
 // EnableSync is a helper method to define mock.On call
 //   - opts ...configmanager.ConfigOption
-func (_e *MockManager_Expecter) EnableSync(opts ...any) *MockManager_EnableSync_Call {
+func (_e *MockManager_Expecter) EnableSync(opts ...interface{}) *MockManager_EnableSync_Call {
 	return &MockManager_EnableSync_Call{Call: _e.mock.On("EnableSync",
-		append([]any{}, opts...)...)}
+		append([]interface{}{}, opts...)...)}
 }
 
 func (_c *MockManager_EnableSync_Call) Run(run func(opts ...configmanager.ConfigOption)) *MockManager_EnableSync_Call {
@@ -796,7 +796,7 @@ type MockManager_Exists_Call struct {
 
 // Exists is a helper method to define mock.On call
 //   - key string
-func (_e *MockManager_Expecter) Exists(key any) *MockManager_Exists_Call {
+func (_e *MockManager_Expecter) Exists(key interface{}) *MockManager_Exists_Call {
 	return &MockManager_Exists_Call{Call: _e.mock.On("Exists", key)}
 }
 
@@ -871,7 +871,7 @@ func (_c *MockManager_FlagManager_Call) RunAndReturn(run func() configmanager.Fl
 
 // Get provides a mock function for the type MockManager
 func (_mock *MockManager) Get(key string, target ...any) (any, any, error) {
-	var _ca []any
+	var _ca []interface{}
 	_ca = append(_ca, key)
 	_ca = append(_ca, target...)
 	ret := _mock.Called(_ca...)
@@ -916,9 +916,9 @@ type MockManager_Get_Call struct {
 // Get is a helper method to define mock.On call
 //   - key string
 //   - target ...any
-func (_e *MockManager_Expecter) Get(key any, target ...any) *MockManager_Get_Call {
+func (_e *MockManager_Expecter) Get(key interface{}, target ...interface{}) *MockManager_Get_Call {
 	return &MockManager_Get_Call{Call: _e.mock.On("Get",
-		append([]any{key}, target...)...)}
+		append([]interface{}{key}, target...)...)}
 }
 
 func (_c *MockManager_Get_Call) Run(run func(key string, target ...any)) *MockManager_Get_Call {
@@ -979,7 +979,7 @@ type MockManager_GetAPI_Call struct {
 
 // GetAPI is a helper method to define mock.On call
 //   - pluginName string
-func (_e *MockManager_Expecter) GetAPI(pluginName any) *MockManager_GetAPI_Call {
+func (_e *MockManager_Expecter) GetAPI(pluginName interface{}) *MockManager_GetAPI_Call {
 	return &MockManager_GetAPI_Call{Call: _e.mock.On("GetAPI", pluginName)}
 }
 
@@ -1085,7 +1085,7 @@ type MockManager_GetBool_Call struct {
 
 // GetBool is a helper method to define mock.On call
 //   - key string
-func (_e *MockManager_Expecter) GetBool(key any) *MockManager_GetBool_Call {
+func (_e *MockManager_Expecter) GetBool(key interface{}) *MockManager_GetBool_Call {
 	return &MockManager_GetBool_Call{Call: _e.mock.On("GetBool", key)}
 }
 
@@ -1145,7 +1145,7 @@ type MockManager_GetBoolOK_Call struct {
 
 // GetBoolOK is a helper method to define mock.On call
 //   - key string
-func (_e *MockManager_Expecter) GetBoolOK(key any) *MockManager_GetBoolOK_Call {
+func (_e *MockManager_Expecter) GetBoolOK(key interface{}) *MockManager_GetBoolOK_Call {
 	return &MockManager_GetBoolOK_Call{Call: _e.mock.On("GetBoolOK", key)}
 }
 
@@ -1196,7 +1196,7 @@ type MockManager_GetDescription_Call struct {
 
 // GetDescription is a helper method to define mock.On call
 //   - key string
-func (_e *MockManager_Expecter) GetDescription(key any) *MockManager_GetDescription_Call {
+func (_e *MockManager_Expecter) GetDescription(key interface{}) *MockManager_GetDescription_Call {
 	return &MockManager_GetDescription_Call{Call: _e.mock.On("GetDescription", key)}
 }
 
@@ -1249,7 +1249,7 @@ type MockManager_GetDescriptionsForPrefix_Call struct {
 
 // GetDescriptionsForPrefix is a helper method to define mock.On call
 //   - prefix string
-func (_e *MockManager_Expecter) GetDescriptionsForPrefix(prefix any) *MockManager_GetDescriptionsForPrefix_Call {
+func (_e *MockManager_Expecter) GetDescriptionsForPrefix(prefix interface{}) *MockManager_GetDescriptionsForPrefix_Call {
 	return &MockManager_GetDescriptionsForPrefix_Call{Call: _e.mock.On("GetDescriptionsForPrefix", prefix)}
 }
 
@@ -1309,7 +1309,7 @@ type MockManager_GetDuration_Call struct {
 
 // GetDuration is a helper method to define mock.On call
 //   - key string
-func (_e *MockManager_Expecter) GetDuration(key any) *MockManager_GetDuration_Call {
+func (_e *MockManager_Expecter) GetDuration(key interface{}) *MockManager_GetDuration_Call {
 	return &MockManager_GetDuration_Call{Call: _e.mock.On("GetDuration", key)}
 }
 
@@ -1369,7 +1369,7 @@ type MockManager_GetDurationOK_Call struct {
 
 // GetDurationOK is a helper method to define mock.On call
 //   - key string
-func (_e *MockManager_Expecter) GetDurationOK(key any) *MockManager_GetDurationOK_Call {
+func (_e *MockManager_Expecter) GetDurationOK(key interface{}) *MockManager_GetDurationOK_Call {
 	return &MockManager_GetDurationOK_Call{Call: _e.mock.On("GetDurationOK", key)}
 }
 
@@ -1429,7 +1429,7 @@ type MockManager_GetInt_Call struct {
 
 // GetInt is a helper method to define mock.On call
 //   - key string
-func (_e *MockManager_Expecter) GetInt(key any) *MockManager_GetInt_Call {
+func (_e *MockManager_Expecter) GetInt(key interface{}) *MockManager_GetInt_Call {
 	return &MockManager_GetInt_Call{Call: _e.mock.On("GetInt", key)}
 }
 
@@ -1489,7 +1489,7 @@ type MockManager_GetIntOK_Call struct {
 
 // GetIntOK is a helper method to define mock.On call
 //   - key string
-func (_e *MockManager_Expecter) GetIntOK(key any) *MockManager_GetIntOK_Call {
+func (_e *MockManager_Expecter) GetIntOK(key interface{}) *MockManager_GetIntOK_Call {
 	return &MockManager_GetIntOK_Call{Call: _e.mock.On("GetIntOK", key)}
 }
 
@@ -1542,7 +1542,7 @@ type MockManager_GetProtocol_Call struct {
 
 // GetProtocol is a helper method to define mock.On call
 //   - pluginName string
-func (_e *MockManager_Expecter) GetProtocol(pluginName any) *MockManager_GetProtocol_Call {
+func (_e *MockManager_Expecter) GetProtocol(pluginName interface{}) *MockManager_GetProtocol_Call {
 	return &MockManager_GetProtocol_Call{Call: _e.mock.On("GetProtocol", pluginName)}
 }
 
@@ -1642,7 +1642,7 @@ type MockManager_GetService_Call struct {
 // GetService is a helper method to define mock.On call
 //   - pluginName string
 //   - serviceName string
-func (_e *MockManager_Expecter) GetService(pluginName any, serviceName any) *MockManager_GetService_Call {
+func (_e *MockManager_Expecter) GetService(pluginName interface{}, serviceName interface{}) *MockManager_GetService_Call {
 	return &MockManager_GetService_Call{Call: _e.mock.On("GetService", pluginName, serviceName)}
 }
 
@@ -1707,7 +1707,7 @@ type MockManager_GetString_Call struct {
 
 // GetString is a helper method to define mock.On call
 //   - key string
-func (_e *MockManager_Expecter) GetString(key any) *MockManager_GetString_Call {
+func (_e *MockManager_Expecter) GetString(key interface{}) *MockManager_GetString_Call {
 	return &MockManager_GetString_Call{Call: _e.mock.On("GetString", key)}
 }
 
@@ -1767,7 +1767,7 @@ type MockManager_GetStringOK_Call struct {
 
 // GetStringOK is a helper method to define mock.On call
 //   - key string
-func (_e *MockManager_Expecter) GetStringOK(key any) *MockManager_GetStringOK_Call {
+func (_e *MockManager_Expecter) GetStringOK(key interface{}) *MockManager_GetStringOK_Call {
 	return &MockManager_GetStringOK_Call{Call: _e.mock.On("GetStringOK", key)}
 }
 
@@ -1829,7 +1829,7 @@ type MockManager_GetStringSlice_Call struct {
 
 // GetStringSlice is a helper method to define mock.On call
 //   - key string
-func (_e *MockManager_Expecter) GetStringSlice(key any) *MockManager_GetStringSlice_Call {
+func (_e *MockManager_Expecter) GetStringSlice(key interface{}) *MockManager_GetStringSlice_Call {
 	return &MockManager_GetStringSlice_Call{Call: _e.mock.On("GetStringSlice", key)}
 }
 
@@ -1891,7 +1891,7 @@ type MockManager_GetStringSliceOK_Call struct {
 
 // GetStringSliceOK is a helper method to define mock.On call
 //   - key string
-func (_e *MockManager_Expecter) GetStringSliceOK(key any) *MockManager_GetStringSliceOK_Call {
+func (_e *MockManager_Expecter) GetStringSliceOK(key interface{}) *MockManager_GetStringSliceOK_Call {
 	return &MockManager_GetStringSliceOK_Call{Call: _e.mock.On("GetStringSliceOK", key)}
 }
 
@@ -1987,7 +1987,7 @@ type MockManager_IsSet_Call struct {
 // IsSet is a helper method to define mock.On call
 //   - ctx context.Context
 //   - key string
-func (_e *MockManager_Expecter) IsSet(ctx any, key any) *MockManager_IsSet_Call {
+func (_e *MockManager_Expecter) IsSet(ctx interface{}, key interface{}) *MockManager_IsSet_Call {
 	return &MockManager_IsSet_Call{Call: _e.mock.On("IsSet", ctx, key)}
 }
 
@@ -2043,7 +2043,7 @@ type MockManager_IsSetOK_Call struct {
 
 // IsSetOK is a helper method to define mock.On call
 //   - key string
-func (_e *MockManager_Expecter) IsSetOK(key any) *MockManager_IsSetOK_Call {
+func (_e *MockManager_Expecter) IsSetOK(key interface{}) *MockManager_IsSetOK_Call {
 	return &MockManager_IsSetOK_Call{Call: _e.mock.On("IsSetOK", key)}
 }
 
@@ -2142,7 +2142,7 @@ type MockManager_ListKeys_Call struct {
 
 // ListKeys is a helper method to define mock.On call
 //   - prefix string
-func (_e *MockManager_Expecter) ListKeys(prefix any) *MockManager_ListKeys_Call {
+func (_e *MockManager_Expecter) ListKeys(prefix interface{}) *MockManager_ListKeys_Call {
 	return &MockManager_ListKeys_Call{Call: _e.mock.On("ListKeys", prefix)}
 }
 
@@ -2281,7 +2281,7 @@ type MockManager_LoadNamespace_Call struct {
 
 // LoadNamespace is a helper method to define mock.On call
 //   - namespace string
-func (_e *MockManager_Expecter) LoadNamespace(namespace any) *MockManager_LoadNamespace_Call {
+func (_e *MockManager_Expecter) LoadNamespace(namespace interface{}) *MockManager_LoadNamespace_Call {
 	return &MockManager_LoadNamespace_Call{Call: _e.mock.On("LoadNamespace", namespace)}
 }
 
@@ -2378,7 +2378,7 @@ type MockManager_LoadSource_Call struct {
 //   - src source.ConfigSource
 //   - load bool
 //   - watch bool
-func (_e *MockManager_Expecter) LoadSource(src any, load any, watch any) *MockManager_LoadSource_Call {
+func (_e *MockManager_Expecter) LoadSource(src interface{}, load interface{}, watch interface{}) *MockManager_LoadSource_Call {
 	return &MockManager_LoadSource_Call{Call: _e.mock.On("LoadSource", src, load, watch)}
 }
 
@@ -2418,11 +2418,11 @@ func (_c *MockManager_LoadSource_Call) RunAndReturn(run func(src source.ConfigSo
 // Persist provides a mock function for the type MockManager
 func (_mock *MockManager) Persist(keyPrefix ...string) error {
 	// string
-	_va := make([]any, len(keyPrefix))
+	_va := make([]interface{}, len(keyPrefix))
 	for _i := range keyPrefix {
 		_va[_i] = keyPrefix[_i]
 	}
-	var _ca []any
+	var _ca []interface{}
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
 
@@ -2446,9 +2446,9 @@ type MockManager_Persist_Call struct {
 
 // Persist is a helper method to define mock.On call
 //   - keyPrefix ...string
-func (_e *MockManager_Expecter) Persist(keyPrefix ...any) *MockManager_Persist_Call {
+func (_e *MockManager_Expecter) Persist(keyPrefix ...interface{}) *MockManager_Persist_Call {
 	return &MockManager_Persist_Call{Call: _e.mock.On("Persist",
-		append([]any{}, keyPrefix...)...)}
+		append([]interface{}{}, keyPrefix...)...)}
 }
 
 func (_c *MockManager_Persist_Call) Run(run func(keyPrefix ...string)) *MockManager_Persist_Call {
@@ -2492,7 +2492,7 @@ type MockManager_RegisterNamespace_Call struct {
 // RegisterNamespace is a helper method to define mock.On call
 //   - namespace string
 //   - src source.ConfigSource
-func (_e *MockManager_Expecter) RegisterNamespace(namespace any, src any) *MockManager_RegisterNamespace_Call {
+func (_e *MockManager_Expecter) RegisterNamespace(namespace interface{}, src interface{}) *MockManager_RegisterNamespace_Call {
 	return &MockManager_RegisterNamespace_Call{Call: _e.mock.On("RegisterNamespace", namespace, src)}
 }
 
@@ -2537,7 +2537,7 @@ type MockManager_RegisterSource_Call struct {
 
 // RegisterSource is a helper method to define mock.On call
 //   - src source.ConfigSource
-func (_e *MockManager_Expecter) RegisterSource(src any) *MockManager_RegisterSource_Call {
+func (_e *MockManager_Expecter) RegisterSource(src interface{}) *MockManager_RegisterSource_Call {
 	return &MockManager_RegisterSource_Call{Call: _e.mock.On("RegisterSource", src)}
 }
 
@@ -2589,7 +2589,7 @@ type MockManager_RegisterStruct_Call struct {
 // RegisterStruct is a helper method to define mock.On call
 //   - key string
 //   - cfg any
-func (_e *MockManager_Expecter) RegisterStruct(key any, cfg any) *MockManager_RegisterStruct_Call {
+func (_e *MockManager_Expecter) RegisterStruct(key interface{}, cfg interface{}) *MockManager_RegisterStruct_Call {
 	return &MockManager_RegisterStruct_Call{Call: _e.mock.On("RegisterStruct", key, cfg)}
 }
 
@@ -2656,7 +2656,7 @@ type MockManager_Root_Call struct {
 
 // Root is a helper method to define mock.On call
 //   - target any
-func (_e *MockManager_Expecter) Root(target any) *MockManager_Root_Call {
+func (_e *MockManager_Expecter) Root(target interface{}) *MockManager_Root_Call {
 	return &MockManager_Root_Call{Call: _e.mock.On("Root", target)}
 }
 
@@ -2709,7 +2709,7 @@ type MockManager_Set_Call struct {
 //   - ctx context.Context
 //   - key string
 //   - value any
-func (_e *MockManager_Expecter) Set(ctx any, key any, value any) *MockManager_Set_Call {
+func (_e *MockManager_Expecter) Set(ctx interface{}, key interface{}, value interface{}) *MockManager_Set_Call {
 	return &MockManager_Set_Call{Call: _e.mock.On("Set", ctx, key, value)}
 }
 
@@ -2771,7 +2771,7 @@ type MockManager_SetAtomic_Call struct {
 // SetAtomic is a helper method to define mock.On call
 //   - ctx context.Context
 //   - updates map[string]any
-func (_e *MockManager_Expecter) SetAtomic(ctx any, updates any) *MockManager_SetAtomic_Call {
+func (_e *MockManager_Expecter) SetAtomic(ctx interface{}, updates interface{}) *MockManager_SetAtomic_Call {
 	return &MockManager_SetAtomic_Call{Call: _e.mock.On("SetAtomic", ctx, updates)}
 }
 
@@ -2817,7 +2817,7 @@ type MockManager_SetDescription_Call struct {
 // SetDescription is a helper method to define mock.On call
 //   - key string
 //   - description string
-func (_e *MockManager_Expecter) SetDescription(key any, description any) *MockManager_SetDescription_Call {
+func (_e *MockManager_Expecter) SetDescription(key interface{}, description interface{}) *MockManager_SetDescription_Call {
 	return &MockManager_SetDescription_Call{Call: _e.mock.On("SetDescription", key, description)}
 }
 
@@ -2862,7 +2862,7 @@ type MockManager_SetDescriptions_Call struct {
 
 // SetDescriptions is a helper method to define mock.On call
 //   - descriptions map[string]string
-func (_e *MockManager_Expecter) SetDescriptions(descriptions any) *MockManager_SetDescriptions_Call {
+func (_e *MockManager_Expecter) SetDescriptions(descriptions interface{}) *MockManager_SetDescriptions_Call {
 	return &MockManager_SetDescriptions_Call{Call: _e.mock.On("SetDescriptions", descriptions)}
 }
 
@@ -2902,7 +2902,7 @@ type MockManager_SetLogger_Call struct {
 
 // SetLogger is a helper method to define mock.On call
 //   - logger *zap.Logger
-func (_e *MockManager_Expecter) SetLogger(logger any) *MockManager_SetLogger_Call {
+func (_e *MockManager_Expecter) SetLogger(logger interface{}) *MockManager_SetLogger_Call {
 	return &MockManager_SetLogger_Call{Call: _e.mock.On("SetLogger", logger)}
 }
 
@@ -2932,11 +2932,11 @@ func (_c *MockManager_SetLogger_Call) RunAndReturn(run func(logger *zap.Logger))
 // SetupSync provides a mock function for the type MockManager
 func (_mock *MockManager) SetupSync(opts ...configmanager.ConfigOption) error {
 	// configmanager.ConfigOption
-	_va := make([]any, len(opts))
+	_va := make([]interface{}, len(opts))
 	for _i := range opts {
 		_va[_i] = opts[_i]
 	}
-	var _ca []any
+	var _ca []interface{}
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
 
@@ -2960,9 +2960,9 @@ type MockManager_SetupSync_Call struct {
 
 // SetupSync is a helper method to define mock.On call
 //   - opts ...configmanager.ConfigOption
-func (_e *MockManager_Expecter) SetupSync(opts ...any) *MockManager_SetupSync_Call {
+func (_e *MockManager_Expecter) SetupSync(opts ...interface{}) *MockManager_SetupSync_Call {
 	return &MockManager_SetupSync_Call{Call: _e.mock.On("SetupSync",
-		append([]any{}, opts...)...)}
+		append([]interface{}{}, opts...)...)}
 }
 
 func (_c *MockManager_SetupSync_Call) Run(run func(opts ...configmanager.ConfigOption)) *MockManager_SetupSync_Call {
@@ -3063,7 +3063,7 @@ type MockManager_Subscribe_Call struct {
 // Subscribe is a helper method to define mock.On call
 //   - pattern string
 //   - callback configmanager.SubscriptionCallback
-func (_e *MockManager_Expecter) Subscribe(pattern any, callback any) *MockManager_Subscribe_Call {
+func (_e *MockManager_Expecter) Subscribe(pattern interface{}, callback interface{}) *MockManager_Subscribe_Call {
 	return &MockManager_Subscribe_Call{Call: _e.mock.On("Subscribe", pattern, callback)}
 }
 
@@ -3119,7 +3119,7 @@ type MockManager_UnregisterNamespace_Call struct {
 
 // UnregisterNamespace is a helper method to define mock.On call
 //   - namespace string
-func (_e *MockManager_Expecter) UnregisterNamespace(namespace any) *MockManager_UnregisterNamespace_Call {
+func (_e *MockManager_Expecter) UnregisterNamespace(namespace interface{}) *MockManager_UnregisterNamespace_Call {
 	return &MockManager_UnregisterNamespace_Call{Call: _e.mock.On("UnregisterNamespace", namespace)}
 }
 
@@ -3149,11 +3149,11 @@ func (_c *MockManager_UnregisterNamespace_Call) RunAndReturn(run func(namespace 
 // Validate provides a mock function for the type MockManager
 func (_mock *MockManager) Validate(keyPrefix ...string) error {
 	// string
-	_va := make([]any, len(keyPrefix))
+	_va := make([]interface{}, len(keyPrefix))
 	for _i := range keyPrefix {
 		_va[_i] = keyPrefix[_i]
 	}
-	var _ca []any
+	var _ca []interface{}
 	_ca = append(_ca, _va...)
 	ret := _mock.Called(_ca...)
 
@@ -3177,9 +3177,9 @@ type MockManager_Validate_Call struct {
 
 // Validate is a helper method to define mock.On call
 //   - keyPrefix ...string
-func (_e *MockManager_Expecter) Validate(keyPrefix ...any) *MockManager_Validate_Call {
+func (_e *MockManager_Expecter) Validate(keyPrefix ...interface{}) *MockManager_Validate_Call {
 	return &MockManager_Validate_Call{Call: _e.mock.On("Validate",
-		append([]any{}, keyPrefix...)...)}
+		append([]interface{}{}, keyPrefix...)...)}
 }
 
 func (_c *MockManager_Validate_Call) Run(run func(keyPrefix ...string)) *MockManager_Validate_Call {

@@ -135,6 +135,17 @@ type StorageService interface {
 	DownloadObjectProof(ctx context.Context, protocol StorageProtocol, objectHash StorageHash) (io.ReadCloser, error)
 	DeleteObject(ctx context.Context, protocol StorageProtocol, objectHash StorageHash) error
 	DeleteObjectProof(ctx context.Context, protocol StorageProtocol, objectHash StorageHash) error
+	// ImportObject pins a stored object into userID's shared space for protocol
+	// from its sealed record — zero bytes move through an upload, so the artifact
+	// keeps first-wins provenance. Idempotent; objects already in the space are
+	// skipped. userID must be non-zero.
+	ImportObject(ctx context.Context, userID uint, protocol StorageProtocol, hash StorageHash) error
+	// DeleteObjectForUser deletes via userID's shared space when a (userID,
+	// protocol) space row exists, else via the account path — this expresses
+	// "remove from one space only". ON DELETE RESTRICT on shared slabs keeps
+	// canonical bytes alive while any other reference exists; DeleteObject is
+	// the provenance-free reclaim variant.
+	DeleteObjectForUser(ctx context.Context, userID uint, protocol StorageProtocol, hash StorageHash) error
 	S3Client(ctx context.Context) (*s3.Client, error)
 	S3Download(ctx context.Context, bucket string, key string) (io.ReadSeekCloser, error)
 	S3MultipartUpload(ctx context.Context, data io.ReadCloser, bucket, key string, size uint64) error

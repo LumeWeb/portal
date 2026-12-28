@@ -252,7 +252,7 @@ type MockSocialAuthService_LinkAccount_Call struct {
 //   - provider string
 //   - providerUserID string
 //   - email string
-func (_e *MockSocialAuthService_Expecter) LinkAccount(ctx any, userID any, provider any, providerUserID any, email any) *MockSocialAuthService_LinkAccount_Call {
+func (_e *MockSocialAuthService_Expecter) LinkAccount(ctx interface{}, userID interface{}, provider interface{}, providerUserID interface{}, email interface{}) *MockSocialAuthService_LinkAccount_Call {
 	return &MockSocialAuthService_LinkAccount_Call{Call: _e.mock.On("LinkAccount", ctx, userID, provider, providerUserID, email)}
 }
 
@@ -344,7 +344,7 @@ type MockSocialAuthService_ListAccounts_Call struct {
 //   - filters []queryutil.CrudFilter
 //   - sorts []queryutil.Sort
 //   - pagination queryutil.Pagination
-func (_e *MockSocialAuthService_Expecter) ListAccounts(ctx any, userID any, filters any, sorts any, pagination any) *MockSocialAuthService_ListAccounts_Call {
+func (_e *MockSocialAuthService_Expecter) ListAccounts(ctx interface{}, userID interface{}, filters interface{}, sorts interface{}, pagination interface{}) *MockSocialAuthService_ListAccounts_Call {
 	return &MockSocialAuthService_ListAccounts_Call{Call: _e.mock.On("ListAccounts", ctx, userID, filters, sorts, pagination)}
 }
 
@@ -476,7 +476,7 @@ type MockSocialAuthService_LoginOrLink_Call struct {
 //   - providerUserID string
 //   - email string
 //   - emailVerified bool
-func (_e *MockSocialAuthService_Expecter) LoginOrLink(ctx any, provider any, providerUserID any, email any, emailVerified any) *MockSocialAuthService_LoginOrLink_Call {
+func (_e *MockSocialAuthService_Expecter) LoginOrLink(ctx interface{}, provider interface{}, providerUserID interface{}, email interface{}, emailVerified interface{}) *MockSocialAuthService_LoginOrLink_Call {
 	return &MockSocialAuthService_LoginOrLink_Call{Call: _e.mock.On("LoginOrLink", ctx, provider, providerUserID, email, emailVerified)}
 }
 
@@ -560,7 +560,7 @@ type MockSocialAuthService_LookupByProvider_Call struct {
 //   - ctx context.Context
 //   - provider string
 //   - providerUserID string
-func (_e *MockSocialAuthService_Expecter) LookupByProvider(ctx any, provider any, providerUserID any) *MockSocialAuthService_LookupByProvider_Call {
+func (_e *MockSocialAuthService_Expecter) LookupByProvider(ctx interface{}, provider interface{}, providerUserID interface{}) *MockSocialAuthService_LookupByProvider_Call {
 	return &MockSocialAuthService_LookupByProvider_Call{Call: _e.mock.On("LookupByProvider", ctx, provider, providerUserID)}
 }
 
@@ -610,7 +610,7 @@ type MockSocialAuthService_SetConfig_Call struct {
 
 // SetConfig is a helper method to define mock.On call
 //   - cfg config.Manager
-func (_e *MockSocialAuthService_Expecter) SetConfig(cfg any) *MockSocialAuthService_SetConfig_Call {
+func (_e *MockSocialAuthService_Expecter) SetConfig(cfg interface{}) *MockSocialAuthService_SetConfig_Call {
 	return &MockSocialAuthService_SetConfig_Call{Call: _e.mock.On("SetConfig", cfg)}
 }
 
@@ -650,7 +650,7 @@ type MockSocialAuthService_SetContext_Call struct {
 
 // SetContext is a helper method to define mock.On call
 //   - ctx core.Context
-func (_e *MockSocialAuthService_Expecter) SetContext(ctx any) *MockSocialAuthService_SetContext_Call {
+func (_e *MockSocialAuthService_Expecter) SetContext(ctx interface{}) *MockSocialAuthService_SetContext_Call {
 	return &MockSocialAuthService_SetContext_Call{Call: _e.mock.On("SetContext", ctx)}
 }
 
@@ -690,7 +690,7 @@ type MockSocialAuthService_SetDB_Call struct {
 
 // SetDB is a helper method to define mock.On call
 //   - db *gorm.DB
-func (_e *MockSocialAuthService_Expecter) SetDB(db any) *MockSocialAuthService_SetDB_Call {
+func (_e *MockSocialAuthService_Expecter) SetDB(db interface{}) *MockSocialAuthService_SetDB_Call {
 	return &MockSocialAuthService_SetDB_Call{Call: _e.mock.On("SetDB", db)}
 }
 
@@ -730,7 +730,7 @@ type MockSocialAuthService_SetLogger_Call struct {
 
 // SetLogger is a helper method to define mock.On call
 //   - logger *core.Logger
-func (_e *MockSocialAuthService_Expecter) SetLogger(logger any) *MockSocialAuthService_SetLogger_Call {
+func (_e *MockSocialAuthService_Expecter) SetLogger(logger interface{}) *MockSocialAuthService_SetLogger_Call {
 	return &MockSocialAuthService_SetLogger_Call{Call: _e.mock.On("SetLogger", logger)}
 }
 
@@ -783,7 +783,7 @@ type MockSocialAuthService_UnlinkAccount_Call struct {
 //   - ctx context.Context
 //   - userID uint
 //   - provider string
-func (_e *MockSocialAuthService_Expecter) UnlinkAccount(ctx any, userID any, provider any) *MockSocialAuthService_UnlinkAccount_Call {
+func (_e *MockSocialAuthService_Expecter) UnlinkAccount(ctx interface{}, userID interface{}, provider interface{}) *MockSocialAuthService_UnlinkAccount_Call {
 	return &MockSocialAuthService_UnlinkAccount_Call{Call: _e.mock.On("UnlinkAccount", ctx, userID, provider)}
 }
 

@@ -216,7 +216,7 @@ type MockOAuthProviderService_ExchangeCode_Call struct {
 // ExchangeCode is a helper method to define mock.On call
 //   - ctx context.Context
 //   - req oauth.TokenRequest
-func (_e *MockOAuthProviderService_Expecter) ExchangeCode(ctx any, req any) *MockOAuthProviderService_ExchangeCode_Call {
+func (_e *MockOAuthProviderService_Expecter) ExchangeCode(ctx interface{}, req interface{}) *MockOAuthProviderService_ExchangeCode_Call {
 	return &MockOAuthProviderService_ExchangeCode_Call{Call: _e.mock.On("ExchangeCode", ctx, req)}
 }
 
@@ -284,7 +284,7 @@ type MockOAuthProviderService_GetClientMetadata_Call struct {
 // GetClientMetadata is a helper method to define mock.On call
 //   - ctx context.Context
 //   - clientID string
-func (_e *MockOAuthProviderService_Expecter) GetClientMetadata(ctx any, clientID any) *MockOAuthProviderService_GetClientMetadata_Call {
+func (_e *MockOAuthProviderService_Expecter) GetClientMetadata(ctx interface{}, clientID interface{}) *MockOAuthProviderService_GetClientMetadata_Call {
 	return &MockOAuthProviderService_GetClientMetadata_Call{Call: _e.mock.On("GetClientMetadata", ctx, clientID)}
 }
 
@@ -352,7 +352,7 @@ type MockOAuthProviderService_GetResource_Call struct {
 // GetResource is a helper method to define mock.On call
 //   - ctx context.Context
 //   - resourceURL string
-func (_e *MockOAuthProviderService_Expecter) GetResource(ctx any, resourceURL any) *MockOAuthProviderService_GetResource_Call {
+func (_e *MockOAuthProviderService_Expecter) GetResource(ctx interface{}, resourceURL interface{}) *MockOAuthProviderService_GetResource_Call {
 	return &MockOAuthProviderService_GetResource_Call{Call: _e.mock.On("GetResource", ctx, resourceURL)}
 }
 
@@ -463,7 +463,7 @@ type MockOAuthProviderService_IssueAuthorizationCode_Call struct {
 //   - ctx context.Context
 //   - req oauth.AuthorizeRequest
 //   - userID uint
-func (_e *MockOAuthProviderService_Expecter) IssueAuthorizationCode(ctx any, req any, userID any) *MockOAuthProviderService_IssueAuthorizationCode_Call {
+func (_e *MockOAuthProviderService_Expecter) IssueAuthorizationCode(ctx interface{}, req interface{}, userID interface{}) *MockOAuthProviderService_IssueAuthorizationCode_Call {
 	return &MockOAuthProviderService_IssueAuthorizationCode_Call{Call: _e.mock.On("IssueAuthorizationCode", ctx, req, userID)}
 }
 
@@ -581,7 +581,7 @@ type MockOAuthProviderService_Metadata_Call struct {
 
 // Metadata is a helper method to define mock.On call
 //   - ctx context.Context
-func (_e *MockOAuthProviderService_Expecter) Metadata(ctx any) *MockOAuthProviderService_Metadata_Call {
+func (_e *MockOAuthProviderService_Expecter) Metadata(ctx interface{}) *MockOAuthProviderService_Metadata_Call {
 	return &MockOAuthProviderService_Metadata_Call{Call: _e.mock.On("Metadata", ctx)}
 }
 
@@ -644,7 +644,7 @@ type MockOAuthProviderService_ProtectedResourceMetadata_Call struct {
 // ProtectedResourceMetadata is a helper method to define mock.On call
 //   - ctx context.Context
 //   - resourceURL string
-func (_e *MockOAuthProviderService_Expecter) ProtectedResourceMetadata(ctx any, resourceURL any) *MockOAuthProviderService_ProtectedResourceMetadata_Call {
+func (_e *MockOAuthProviderService_Expecter) ProtectedResourceMetadata(ctx interface{}, resourceURL interface{}) *MockOAuthProviderService_ProtectedResourceMetadata_Call {
 	return &MockOAuthProviderService_ProtectedResourceMetadata_Call{Call: _e.mock.On("ProtectedResourceMetadata", ctx, resourceURL)}
 }
 
@@ -700,7 +700,7 @@ type MockOAuthProviderService_Reap_Call struct {
 
 // Reap is a helper method to define mock.On call
 //   - ctx context.Context
-func (_e *MockOAuthProviderService_Expecter) Reap(ctx any) *MockOAuthProviderService_Reap_Call {
+func (_e *MockOAuthProviderService_Expecter) Reap(ctx interface{}) *MockOAuthProviderService_Reap_Call {
 	return &MockOAuthProviderService_Reap_Call{Call: _e.mock.On("Reap", ctx)}
 }
 
@@ -763,7 +763,7 @@ type MockOAuthProviderService_RefreshToken_Call struct {
 // RefreshToken is a helper method to define mock.On call
 //   - ctx context.Context
 //   - req oauth.TokenRequest
-func (_e *MockOAuthProviderService_Expecter) RefreshToken(ctx any, req any) *MockOAuthProviderService_RefreshToken_Call {
+func (_e *MockOAuthProviderService_Expecter) RefreshToken(ctx interface{}, req interface{}) *MockOAuthProviderService_RefreshToken_Call {
 	return &MockOAuthProviderService_RefreshToken_Call{Call: _e.mock.On("RefreshToken", ctx, req)}
 }
 
@@ -831,7 +831,7 @@ type MockOAuthProviderService_RegisterClient_Call struct {
 // RegisterClient is a helper method to define mock.On call
 //   - ctx context.Context
 //   - reg oauth.ClientRegistration
-func (_e *MockOAuthProviderService_Expecter) RegisterClient(ctx any, reg any) *MockOAuthProviderService_RegisterClient_Call {
+func (_e *MockOAuthProviderService_Expecter) RegisterClient(ctx interface{}, reg interface{}) *MockOAuthProviderService_RegisterClient_Call {
 	return &MockOAuthProviderService_RegisterClient_Call{Call: _e.mock.On("RegisterClient", ctx, reg)}
 }
 
@@ -888,7 +888,7 @@ type MockOAuthProviderService_RegisterResource_Call struct {
 // RegisterResource is a helper method to define mock.On call
 //   - ctx context.Context
 //   - reg core.OAuthProtectedResource
-func (_e *MockOAuthProviderService_Expecter) RegisterResource(ctx any, reg any) *MockOAuthProviderService_RegisterResource_Call {
+func (_e *MockOAuthProviderService_Expecter) RegisterResource(ctx interface{}, reg interface{}) *MockOAuthProviderService_RegisterResource_Call {
 	return &MockOAuthProviderService_RegisterResource_Call{Call: _e.mock.On("RegisterResource", ctx, reg)}
 }
 
@@ -945,7 +945,7 @@ type MockOAuthProviderService_RevokeToken_Call struct {
 // RevokeToken is a helper method to define mock.On call
 //   - ctx context.Context
 //   - token string
-func (_e *MockOAuthProviderService_Expecter) RevokeToken(ctx any, token any) *MockOAuthProviderService_RevokeToken_Call {
+func (_e *MockOAuthProviderService_Expecter) RevokeToken(ctx interface{}, token interface{}) *MockOAuthProviderService_RevokeToken_Call {
 	return &MockOAuthProviderService_RevokeToken_Call{Call: _e.mock.On("RevokeToken", ctx, token)}
 }
 
@@ -990,7 +990,7 @@ type MockOAuthProviderService_SetConfig_Call struct {
 
 // SetConfig is a helper method to define mock.On call
 //   - cfg config.Manager
-func (_e *MockOAuthProviderService_Expecter) SetConfig(cfg any) *MockOAuthProviderService_SetConfig_Call {
+func (_e *MockOAuthProviderService_Expecter) SetConfig(cfg interface{}) *MockOAuthProviderService_SetConfig_Call {
 	return &MockOAuthProviderService_SetConfig_Call{Call: _e.mock.On("SetConfig", cfg)}
 }
 
@@ -1030,7 +1030,7 @@ type MockOAuthProviderService_SetContext_Call struct {
 
 // SetContext is a helper method to define mock.On call
 //   - ctx core.Context
-func (_e *MockOAuthProviderService_Expecter) SetContext(ctx any) *MockOAuthProviderService_SetContext_Call {
+func (_e *MockOAuthProviderService_Expecter) SetContext(ctx interface{}) *MockOAuthProviderService_SetContext_Call {
 	return &MockOAuthProviderService_SetContext_Call{Call: _e.mock.On("SetContext", ctx)}
 }
 
@@ -1070,7 +1070,7 @@ type MockOAuthProviderService_SetDB_Call struct {
 
 // SetDB is a helper method to define mock.On call
 //   - db *gorm.DB
-func (_e *MockOAuthProviderService_Expecter) SetDB(db any) *MockOAuthProviderService_SetDB_Call {
+func (_e *MockOAuthProviderService_Expecter) SetDB(db interface{}) *MockOAuthProviderService_SetDB_Call {
 	return &MockOAuthProviderService_SetDB_Call{Call: _e.mock.On("SetDB", db)}
 }
 
@@ -1110,7 +1110,7 @@ type MockOAuthProviderService_SetLogger_Call struct {
 
 // SetLogger is a helper method to define mock.On call
 //   - logger *core.Logger
-func (_e *MockOAuthProviderService_Expecter) SetLogger(logger any) *MockOAuthProviderService_SetLogger_Call {
+func (_e *MockOAuthProviderService_Expecter) SetLogger(logger interface{}) *MockOAuthProviderService_SetLogger_Call {
 	return &MockOAuthProviderService_SetLogger_Call{Call: _e.mock.On("SetLogger", logger)}
 }
 
@@ -1162,7 +1162,7 @@ type MockOAuthProviderService_UnregisterResource_Call struct {
 // UnregisterResource is a helper method to define mock.On call
 //   - ctx context.Context
 //   - resourceURL string
-func (_e *MockOAuthProviderService_Expecter) UnregisterResource(ctx any, resourceURL any) *MockOAuthProviderService_UnregisterResource_Call {
+func (_e *MockOAuthProviderService_Expecter) UnregisterResource(ctx interface{}, resourceURL interface{}) *MockOAuthProviderService_UnregisterResource_Call {
 	return &MockOAuthProviderService_UnregisterResource_Call{Call: _e.mock.On("UnregisterResource", ctx, resourceURL)}
 }
 
@@ -1234,7 +1234,7 @@ type MockOAuthProviderService_ValidateAccessToken_Call struct {
 // ValidateAccessToken is a helper method to define mock.On call
 //   - ctx context.Context
 //   - token string
-func (_e *MockOAuthProviderService_Expecter) ValidateAccessToken(ctx any, token any) *MockOAuthProviderService_ValidateAccessToken_Call {
+func (_e *MockOAuthProviderService_Expecter) ValidateAccessToken(ctx interface{}, token interface{}) *MockOAuthProviderService_ValidateAccessToken_Call {
 	return &MockOAuthProviderService_ValidateAccessToken_Call{Call: _e.mock.On("ValidateAccessToken", ctx, token)}
 }
 
@@ -1300,7 +1300,7 @@ type MockOAuthProviderService_ValidateAccessTokenInfo_Call struct {
 // ValidateAccessTokenInfo is a helper method to define mock.On call
 //   - ctx context.Context
 //   - token string
-func (_e *MockOAuthProviderService_Expecter) ValidateAccessTokenInfo(ctx any, token any) *MockOAuthProviderService_ValidateAccessTokenInfo_Call {
+func (_e *MockOAuthProviderService_Expecter) ValidateAccessTokenInfo(ctx interface{}, token interface{}) *MockOAuthProviderService_ValidateAccessTokenInfo_Call {
 	return &MockOAuthProviderService_ValidateAccessTokenInfo_Call{Call: _e.mock.On("ValidateAccessTokenInfo", ctx, token)}
 }
 
@@ -1357,7 +1357,7 @@ type MockOAuthProviderService_ValidateAuthorizeRequest_Call struct {
 // ValidateAuthorizeRequest is a helper method to define mock.On call
 //   - ctx context.Context
 //   - req oauth.AuthorizeRequest
-func (_e *MockOAuthProviderService_Expecter) ValidateAuthorizeRequest(ctx any, req any) *MockOAuthProviderService_ValidateAuthorizeRequest_Call {
+func (_e *MockOAuthProviderService_Expecter) ValidateAuthorizeRequest(ctx interface{}, req interface{}) *MockOAuthProviderService_ValidateAuthorizeRequest_Call {
 	return &MockOAuthProviderService_ValidateAuthorizeRequest_Call{Call: _e.mock.On("ValidateAuthorizeRequest", ctx, req)}
 }
 
