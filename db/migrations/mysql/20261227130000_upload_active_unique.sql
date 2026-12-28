@@ -4,28 +4,15 @@
 -- hash) both win; dedupe ACTIVE duplicates keeping MIN(id), remapping pins off losers via
 -- fk_pins_upload first so the unique index below can be created safely.
 
--- A user can hold pins on both a losing duplicate and its group's keeper; the remap below
--- would collide on uk_pins_upload_user (migration 20261227000000) and abort the deploy, so
--- drop the colliding loser pin first (self-join: MySQL forbids EXISTS on the target table).
+-- One user holding pins on several uploads of the same active group collides once remap
+-- collapses them onto the keeper (uk_pins_upload_user). Keep each user's earliest pinned
+-- upload per group; multi-table DELETE because MySQL forbids EXISTS on the target table.
 DELETE p FROM pins p
-JOIN (
-    SELECT u.id AS dup_id,
-           (SELECT MIN(k.id)
-              FROM uploads k
-             WHERE k.deleted_at IS NULL
-               AND k.protocol = u.protocol
-               AND k.hash = u.hash) AS keep_id
-      FROM uploads u
-     WHERE u.deleted_at IS NULL
-       AND EXISTS (
-             SELECT 1
-               FROM uploads k2
-              WHERE k2.deleted_at IS NULL
-                AND k2.protocol = u.protocol
-                AND k2.hash = u.hash
-                AND k2.id < u.id)
-) m ON m.dup_id = p.upload_id
-JOIN pins k ON k.upload_id = m.keep_id AND k.user_id = p.user_id;
+JOIN uploads pu ON pu.id = p.upload_id AND pu.deleted_at IS NULL
+JOIN pins q ON q.user_id = p.user_id
+JOIN uploads qu ON qu.id = q.upload_id AND qu.deleted_at IS NULL
+   AND qu.protocol = pu.protocol AND qu.hash = pu.hash
+   AND qu.id < pu.id;
 
 UPDATE pins p
 JOIN (
@@ -64,11 +51,16 @@ ALTER TABLE uploads
 CREATE UNIQUE INDEX uk_uploads_protocol_hash_active
     ON uploads (protocol(255), hash, is_active);
 
--- Inert since SaveUpload always resolves by (hash, protocol); the new index
--- supersedes it. See 20250308183521_init.sql.
+-- The legacy unique index enforced nothing for active rows (NULL deleted_at values are
+-- distinct), but its leading hash column served hash-only pin lookups the new
+-- protocol-leading unique index cannot. Restore a plain hash index.
 DROP INDEX idx_upload_hash_deleted_at ON uploads;
 
+CREATE INDEX idx_uploads_hash ON uploads (hash);
+
 -- +goose Down
+
+DROP INDEX idx_uploads_hash ON uploads;
 
 DROP INDEX uk_uploads_protocol_hash_active ON uploads;
 

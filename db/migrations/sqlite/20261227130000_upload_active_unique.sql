@@ -4,31 +4,19 @@
 -- hash) both win; dedupe ACTIVE duplicates keeping MIN(id), remapping pins off losers via
 -- fk_pins_upload first so the unique index below can be created safely.
 
--- A user can hold pins on both a losing duplicate and its group's keeper; the remap below
--- would collide on uk_pins_upload_user (migration 20261227000000) and abort the deploy,
--- so drop the colliding loser pin first; the keeper pin survives.
+-- One user holding pins on several uploads of the same active group collides once remap
+-- collapses them all onto the keeper (uk_pins_upload_user, migration 20261227000000).
+-- Keep only each user's earliest pinned upload per group; drop the rest before remap.
 DELETE FROM pins
- WHERE upload_id IN (
-        SELECT u.id
-          FROM uploads u
-         WHERE u.deleted_at IS NULL
-           AND EXISTS (
-                SELECT 1
-                  FROM uploads k2
-                 WHERE k2.deleted_at IS NULL
-                   AND k2.protocol = u.protocol
-                   AND k2.hash = u.hash
-                   AND k2.id < u.id)
-           AND EXISTS (
-                SELECT 1
-                  FROM pins p2
-                 WHERE p2.upload_id = (
-                        SELECT MIN(k.id)
-                          FROM uploads k
-                         WHERE k.deleted_at IS NULL
-                           AND k.protocol = u.protocol
-                           AND k.hash = u.hash)
-                   AND p2.user_id = pins.user_id));
+ WHERE EXISTS (
+        SELECT 1
+          FROM pins q
+          JOIN uploads qu ON qu.id = q.upload_id AND qu.deleted_at IS NULL
+          JOIN uploads pu ON pu.id = pins.upload_id AND pu.deleted_at IS NULL
+         WHERE q.user_id = pins.user_id
+           AND qu.protocol = pu.protocol
+           AND qu.hash = pu.hash
+           AND qu.id < pu.id);
 
 -- FK enforcement is OFF on this stack (SQLite default, no _pragma in the repo's DSN), so
 -- the table rebuild below can drop and rename freely.
@@ -91,15 +79,19 @@ DROP TABLE uploads;
 ALTER TABLE uploads_new RENAME TO uploads;
 
 -- DROP TABLE removed the old indexes; recreate the survivors (init + uploads_stats_index).
--- idx_upload_hash_deleted_at is intentionally skipped — it never enforced anything for
--- active rows — and the down migration restores it.
+-- idx_upload_hash_deleted_at is skipped — it enforced nothing for active rows — but its
+-- leading hash column served hash-only pin lookups, so idx_uploads_hash replaces it.
 CREATE INDEX `idx_uploads_deleted_at` ON uploads (`deleted_at`);
 
 CREATE INDEX IF NOT EXISTS idx_uploads_protocol_mime_deleted ON uploads(`protocol`, `mime_type`, `deleted_at`);
 
+CREATE INDEX idx_uploads_hash ON uploads (`hash`);
+
 CREATE UNIQUE INDEX uk_uploads_protocol_hash_active ON uploads (protocol, hash, is_active);
 
 -- +goose Down
+
+DROP INDEX idx_uploads_hash;
 
 DROP INDEX uk_uploads_protocol_hash_active;
 

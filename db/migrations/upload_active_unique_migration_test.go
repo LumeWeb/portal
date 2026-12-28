@@ -17,8 +17,8 @@ import (
 const uploadActiveUniqueMigration = "20261227130000_upload_active_unique.sql"
 
 // TestUploadActiveUniqueMigration runs the migration up and down in isolation against
-// in-memory SQLite: up dedupes ACTIVE duplicates keeping MIN(id), drops same-user colliding
-// loser pins, remaps the rest and rebuilds with UNIQUE(protocol, hash, is_active); down reverts.
+// in-memory SQLite: up dedupes ACTIVE duplicates keeping MIN(id), keeps one pin per user
+// per group, remaps the rest and rebuilds with UNIQUE(protocol, hash, is_active); down reverts.
 func TestUploadActiveUniqueMigration(t *testing.T) {
 	content, err := fs.ReadFile(GetSQLite(), uploadActiveUniqueMigration)
 	require.NoError(t, err)
@@ -65,15 +65,15 @@ func TestUploadActiveUniqueMigration(t *testing.T) {
 	require.NoError(t, err)
 
 	// Three ACTIVE duplicates of (hash A1, protocol ipfs) -> ids 1,2,3; one
-	// soft-deleted duplicate -> id 4. User 8 pins BOTH loser 2 and keeper 1:
-	// remapping 2 onto 1 would double-pin user 8 against uk_pins_upload_user.
+	// soft-deleted duplicate -> id 4. User 8 pins loser 2 AND keeper 1; user 9
+	// pins BOTH losers 2 and 3 - both shapes collide on uk_pins_upload_user.
 	for i := 0; i < 3; i++ {
 		_, err = sqlDB.Exec(`INSERT INTO uploads (hash, protocol) VALUES (X'A1', 'ipfs')`)
 		require.NoError(t, err)
 	}
 	_, err = sqlDB.Exec(`INSERT INTO uploads (hash, protocol, deleted_at) VALUES (X'A1', 'ipfs', '2026-01-01 00:00:00')`)
 	require.NoError(t, err)
-	for _, pin := range [][2]int{{2, 5}, {3, 6}, {1, 7}, {2, 8}, {1, 8}} {
+	for _, pin := range [][2]int{{2, 5}, {3, 6}, {1, 7}, {2, 8}, {1, 8}, {2, 9}, {3, 9}} {
 		_, err = sqlDB.Exec(`INSERT INTO pins (upload_id, user_id) VALUES (?, ?)`, pin[0], pin[1])
 		require.NoError(t, err)
 	}
@@ -111,7 +111,7 @@ func TestUploadActiveUniqueMigration(t *testing.T) {
 		pinnedUploadIDs = append(pinnedUploadIDs, uploadID)
 	}
 	require.NoError(t, rows.Err())
-	assert.Equal(t, []int{1, 1, 1, 1}, pinnedUploadIDs, "all pins must point at the kept upload id")
+	assert.Equal(t, []int{1, 1, 1, 1, 1}, pinnedUploadIDs, "all pins must point at the kept upload id")
 
 	var loserPinCount int
 	err = sqlDB.QueryRow(`SELECT COUNT(*) FROM pins WHERE upload_id <> 1`).Scan(&loserPinCount)
@@ -122,6 +122,16 @@ func TestUploadActiveUniqueMigration(t *testing.T) {
 	err = sqlDB.QueryRow(`SELECT COUNT(*) FROM pins WHERE upload_id = 1 AND user_id = 8`).Scan(&keeperPinCount)
 	require.NoError(t, err)
 	assert.Equal(t, 1, keeperPinCount, "user 8's keeper pin must survive the collision cleanup")
+
+	var loserPairPinCount int
+	err = sqlDB.QueryRow(`SELECT COUNT(*) FROM pins WHERE upload_id = 1 AND user_id = 9`).Scan(&loserPairPinCount)
+	require.NoError(t, err)
+	assert.Equal(t, 1, loserPairPinCount, "user 9 keeps exactly one pin after remap (earliest pinned upload)")
+
+	var hashIndexCount int
+	err = sqlDB.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_uploads_hash'`).Scan(&hashIndexCount)
+	require.NoError(t, err)
+	assert.Equal(t, 1, hashIndexCount, "up migration must create the hash lookup index")
 
 	// The table rebuild must leave the pins FK clause aimed at uploads.
 	var pinsSchema string
@@ -163,6 +173,11 @@ func TestUploadActiveUniqueMigration(t *testing.T) {
 	err = sqlDB.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_upload_hash_deleted_at'`).Scan(&legacyIndexCount)
 	require.NoError(t, err)
 	assert.Equal(t, 1, legacyIndexCount, "down migration must restore idx_upload_hash_deleted_at")
+
+	var newHashIndexCount int
+	err = sqlDB.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_uploads_hash'`).Scan(&newHashIndexCount)
+	require.NoError(t, err)
+	assert.Zero(t, newHashIndexCount, "down migration must drop the hash lookup index")
 
 	// With the generated column gone the table is plain again; unrelated rows
 	// still insert cleanly and all copied data survived.
