@@ -10,9 +10,9 @@ import (
 
 const EVENT_UPLOAD_RECLAIMED = "upload.reclaimed"
 
-// UploadReclaimedEvent is fired after an upload has been reclaimed: its last
-// pin was removed and both the upload record and its backing artifact were
-// deleted. Plugins can listen to this signal to react to storage reclaim.
+// UploadReclaimedEvent is fired after an upload has been reclaimed: its last pin was removed
+// and the record soft-deleted; backing-artifact reclaim runs post-commit on a best-effort
+// basis. Plugins can listen to this signal to react to storage reclaim.
 type UploadReclaimedEvent struct {
 	Ctx      context.Context
 	UploadID uint

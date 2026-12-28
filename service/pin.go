@@ -242,7 +242,8 @@ func (p *PinServiceDefault) UploadPinnedByUser(ctx context.Context, hash core.St
 		pinMetrics.PinFailed.WithLabelValues(pinMetrics.LabelOpCheckUser),
 		func() (bool, error) {
 			// Check pin existence directly by hash; this check is not protocol-scoped,
-			// so it no longer needs to resolve a single upload row first.
+			// so it no longer needs to resolve a single upload row first. Pins on a
+			// soft-deleted upload still count (the join does not filter deleted_at).
 			filter := core.PinFilter{Hash: hash}
 			if userId != 0 {
 				filter.UserID = userId
@@ -463,9 +464,9 @@ func (p *PinServiceDefault) DeletePin(ctx context.Context, id uint) error {
 	)
 }
 
-// ReleaseUpload performs reference-aware reclaim: inside one transaction it counts the
-// remaining pins and only at zero deletes the upload row (soft delete) and its artifact
-// via RenterService.DeleteObject, whose idempotency keeps concurrent last-unpins safe.
+// ReleaseUpload performs reference-aware reclaim: one transaction counts the remaining pins
+// and soft-deletes the upload row only at zero; artifact deletion (DeleteObject) and the
+// reclaim event run post-commit and are best-effort.
 func (p *PinServiceDefault) ReleaseUpload(ctx context.Context, uploadID uint) error {
 	ctx, span := core.TraceMethod(ctx, "PinServiceDefault.ReleaseUpload")
 	defer span.End()

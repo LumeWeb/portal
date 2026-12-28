@@ -134,9 +134,9 @@ func TestPinService_ReleaseUpload_NonZeroPins_NoOp(t *testing.T) {
 	}, opts...)
 }
 
-// TestPinService_ReleaseUpload_ConcurrentDoubleRelease verifies race safety:
-// two concurrent releases of the last pin produce exactly one effective
-// reclaim (upload row gone, one artifact deletion, one event) and no errors.
+// TestPinService_ReleaseUpload_ConcurrentDoubleRelease documents last-unpin semantics: two
+// concurrent releases yield one effective reclaim and no errors. SQLite serializes writers,
+// so the RowsAffected==0 guard is correct-by-trace (MySQL row locks), not exercised here.
 func TestPinService_ReleaseUpload_ConcurrentDoubleRelease(t *testing.T) {
 	const protocol = "release_concurrent"
 	_, opts := releaseFixture(t, protocol)

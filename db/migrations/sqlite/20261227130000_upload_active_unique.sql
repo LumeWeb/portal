@@ -4,6 +4,32 @@
 -- hash) both win; dedupe ACTIVE duplicates keeping MIN(id), remapping pins off losers via
 -- fk_pins_upload first so the unique index below can be created safely.
 
+-- A user can hold pins on both a losing duplicate and its group's keeper; the remap below
+-- would collide on uk_pins_upload_user (migration 20261227000000) and abort the deploy,
+-- so drop the colliding loser pin first; the keeper pin survives.
+DELETE FROM pins
+ WHERE upload_id IN (
+        SELECT u.id
+          FROM uploads u
+         WHERE u.deleted_at IS NULL
+           AND EXISTS (
+                SELECT 1
+                  FROM uploads k2
+                 WHERE k2.deleted_at IS NULL
+                   AND k2.protocol = u.protocol
+                   AND k2.hash = u.hash
+                   AND k2.id < u.id)
+           AND EXISTS (
+                SELECT 1
+                  FROM pins p2
+                 WHERE p2.upload_id = (
+                        SELECT MIN(k.id)
+                          FROM uploads k
+                         WHERE k.deleted_at IS NULL
+                           AND k.protocol = u.protocol
+                           AND k.hash = u.hash)
+                   AND p2.user_id = pins.user_id));
+
 -- FK enforcement is OFF on this stack (SQLite default, no _pragma in the repo's DSN), so
 -- the table rebuild below can drop and rename freely.
 
