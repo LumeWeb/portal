@@ -53,7 +53,9 @@ type SDK interface {
 	ObjectEvents(ctx context.Context, cursor sdk.EventCursor, limit int) ([]sdk.ObjectEvent, error)
 }
 
-// sdkPackedUpload adapts *sdk.PackedUpload to the PackedUploader interface.
+// sdkPackedUpload adapts *sdk.PackedUpload to PackedUploader. The fork's Add
+// and Finalize take no per-call ctx; cancellation binds to the ctx passed to
+// UploadPacked (its cancel token), so this adapter's ctx feeds tracing only.
 type sdkPackedUpload struct {
 	inner *sdk.PackedUpload
 }
