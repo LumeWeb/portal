@@ -473,6 +473,11 @@ func (s StorageServiceDefault) ImportObject(ctx context.Context, userID uint, pr
 		core.WithAttributes(attribute.String("hash", hash.String())))
 	defer span.End()
 
+	// Space-routed operations require a non-zero user id.
+	if userID == 0 {
+		return core.ErrUploadUserRequired
+	}
+
 	return s.renter.ImportObjectToSpace(ctx, userID, protocol.Name(), []byte(protocol.EncodeFileName(hash)))
 }
 
@@ -480,6 +485,11 @@ func (s StorageServiceDefault) DeleteObjectForUser(ctx context.Context, userID u
 	ctx, span := core.TraceMethod(ctx, "StorageServiceDefault.DeleteObjectForUser",
 		core.WithAttributes(attribute.String("hash", hash.String())))
 	defer span.End()
+
+	// Space-routed operations require a non-zero user id.
+	if userID == 0 {
+		return core.ErrUploadUserRequired
+	}
 
 	return core.MetricTrack(storageMetrics.DeleteDuration, storageMetrics.DeleteErrors, func() error {
 		return s.renter.DeleteObjectForUser(ctx, userID, protocol.Name(), protocol.EncodeFileName(hash))
