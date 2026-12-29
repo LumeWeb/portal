@@ -24,7 +24,7 @@ func init() {
 	core.RegisterService(core.ServiceInfo{
 		ID:      core.PIN_SERVICE,
 		Factory: NewPinService,
-		Depends: []string{core.UPLOAD_SERVICE},
+		Depends: []string{core.UPLOAD_SERVICE, core.CRON_SERVICE},
 		Metrics: pinMetrics.GetCollectors(),
 	})
 }
@@ -32,6 +32,7 @@ func init() {
 type PinServiceDefault struct {
 	*core.BaseComponent
 	metadata core.UploadService
+	cron     core.CronService
 	models   map[string]data_models.PinDataModel
 	mutex    *sync.RWMutex
 }
@@ -64,8 +65,14 @@ func NewPinService() (core.Service, []core.ContextBuilderOption, error) {
 	opts := core.ContextOptions(
 		core.ContextWithStartupFunc(func(ctx core.Context) error {
 			pinService.metadata = core.GetService[core.UploadService](ctx, core.UPLOAD_SERVICE)
+			pinService.cron = core.GetService[core.CronService](ctx, core.CRON_SERVICE)
 			pinService.mutex = &sync.RWMutex{}
 			pinService.models = make(map[string]data_models.PinDataModel)
+
+			// Register as a cron entity so CronService.Start invokes RegisterTasks/ScheduleJobs
+			// (same pattern as UserServiceDefault).
+			pinService.cron.RegisterEntity(pinService)
+
 			return nil
 		}),
 	)
