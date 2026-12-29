@@ -150,3 +150,55 @@ func renterCalls(tb coreTesting.TB, ctx coreTesting.TestContext) []mock.Call {
 	}
 	return calls
 }
+
+// TestPinService_DeletePin_PassesThroughToProtocolPinHandler documents the settled
+// decision: the DeleteProtocolPin call stays wired as a deliberate no-op pass-through
+// (plugins clean up their own records; no core→plugin callback indirection), and must
+// still run exactly once with the deleted pin's ID while the unpin contract holds.
+func TestPinService_DeletePin_PassesThroughToProtocolPinHandler(t *testing.T) {
+	const protocol = "unpin_hook_passthrough"
+
+	var deletedIDs []uint
+	testProto := coreTesting.NewMockProtocol(t, protocol)
+	testProto.PinHandlerValue = coreTesting.NewMockProtocolPinHandler(t).
+		WithCreateProtocolPin(func(context.Context, uint, any) error { return nil }).
+		WithDeleteProtocolPin(func(_ context.Context, id uint) error {
+			deletedIDs = append(deletedIDs, id)
+			return nil
+		})
+
+	opts := []coreTesting.TestContextBuilderOption{
+		coreTesting.WithServiceFactory(core.UPLOAD_SERVICE, service.NewMetadataService),
+		coreTesting.WithServiceFactory(core.PIN_SERVICE, service.NewPinService),
+		// Register the protocol during boot: the global registry is reset per
+		// test case, so registration must happen inside the test lifecycle.
+		coreTesting.WrapCoreOption(core.ContextWithStartupFunc(func(core.Context) error {
+			core.RegisterProtocol(protocol, testProto)
+			return nil
+		})),
+	}
+
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		pinService := core.GetService[core.PinService](ctx, core.PIN_SERVICE)
+		require.NotNil(tb, pinService)
+
+		upload, hash := seedUnpinUpload(tb, ctx, protocol, []byte("hook-passthrough-content"), 1)
+
+		var pin models.Pin
+		require.NoError(tb, ctx.DB().First(&pin, &models.Pin{UploadID: upload.ID, UserID: 1}).Error)
+
+		require.NoError(tb, pinService.DeletePin(context.Background(), pin.ID))
+
+		assert.Equal(tb, []uint{pin.ID}, deletedIDs,
+			"DeleteProtocolPin must be invoked exactly once with the deleted pin's ID")
+
+		var remaining int64
+		require.NoError(tb, ctx.DB().Unscoped().Model(&models.Pin{}).
+			Where("upload_id = ?", upload.ID).Count(&remaining).Error)
+		assert.Zero(tb, remaining, "the pin row must still be hard-deleted")
+
+		_, err := core.GetService[core.UploadService](ctx, core.UPLOAD_SERVICE).
+			GetUpload(context.Background(), protocol, hash)
+		require.NoError(tb, err, "upload row must survive the unpin")
+	}, opts...)
+}

@@ -467,6 +467,10 @@ func (p *PinServiceDefault) DeletePin(ctx context.Context, id uint) error {
 				return err
 			}
 
+			// Deliberate pass-through per the settled design (no core->plugin callback
+			// indirection): plugins clean up their own records on unpin, so this is a
+			// harmless no-op in this stack; keep it wired for plugin-provided handlers
+			// that implement DeleteProtocolPin.
 			if err = core.GetProtocolPinHandler(pinRecord.Upload.Protocol).DeleteProtocolPin(ctx, id); err != nil {
 				return err
 			}
