@@ -1001,3 +1001,80 @@ func TestReclaimOrphanedUploads_AbandonedProbeCountsStuckBytes(t *testing.T) {
 		assert.False(tb, pinnedRow.DeletedAt.Time.IsZero(), "the pinned tombstone stays hidden; restore happens in-window only")
 	}, reclaimPinOpts()...)
 }
+
+// TestReclaimOrphanedUploads_ProbeCoversBeyondResolvedWall pins that a wall of resolved old
+// tombstones does not blind the probe: an abandonment behind it is still counted in one run.
+func TestReclaimOrphanedUploads_ProbeCoversBeyondResolvedWall(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		proto := reclaimTestProtocol(tb)
+		user := models.User{Email: "reclaim-wall@example.com"}
+		require.NoError(tb, ctx.DB().Create(&user).Error)
+
+		var wall []models.Upload
+		for i := 0; i < 250; i++ {
+			h, err := mh.Sum([]byte(fmt.Sprintf("wall-%d", i)), mh.SHA2_256, -1)
+			require.NoError(tb, err)
+			wall = append(wall, models.Upload{UserID: user.ID, Hash: h, Protocol: reclaimProtoName, Size: 5})
+		}
+		require.NoError(tb, ctx.DB().Create(&wall).Error)
+
+		// The abandoned row is created last so the shared deleted_at keeps it behind the wall in
+		// (deleted_at, id) order; a fixed first page of 200 rows would never reach it.
+		h, err := mh.Sum([]byte("behind-the-wall"), mh.SHA2_256, -1)
+		require.NoError(tb, err)
+		require.NoError(tb, ctx.DB().Create(&models.Upload{UserID: user.ID, Hash: h, Protocol: reclaimProtoName, Size: 5}).Error)
+		require.NoError(tb, ctx.DB().Exec("UPDATE uploads SET deleted_at = ?",
+			time.Now().UTC().Add(-40*24*time.Hour)).Error)
+
+		key := proto.EncodeFileName(core.NewStorageHashFromMultihash(h, 0, nil))
+		require.NoError(tb, ctx.DB().Create(&models.RenterObject{
+			Protocol: reclaimProtoName, Bucket: reclaimProtoName, ObjectKey: key,
+			SiaObjectID: strings.Repeat("44", 32), Size: 5, Status: models.RenterObjectStatusUploaded,
+		}).Error)
+
+		pin := reclaimPinService(tb, ctx)
+		report, err := pin.ReclaimOrphanedUploads(context.Background())
+		require.NoError(tb, err)
+		assert.Equal(tb, 1, report.Abandoned, "the abandonment behind the resolved wall is still found")
+		assert.Zero(tb, report.BytesDeleted, "abandoned bytes are never deleted")
+		assert.Zero(tb, report.RedriveAttempted, "no in-window tombstones exist")
+	}, reclaimPinOpts()...)
+}
+
+// TestReclaimOrphanedUploads_ProbeCursorResumesAcrossRuns pins that a backlog larger than one
+// run's scan budget continues from the keyset cursor on the next run instead of rescanning.
+func TestReclaimOrphanedUploads_ProbeCursorResumesAcrossRuns(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		proto := reclaimTestProtocol(tb)
+		user := models.User{Email: "reclaim-cursor@example.com"}
+		require.NoError(tb, ctx.DB().Create(&user).Error)
+
+		// 801 resolved tombstones exceed the per-run probe budget (4 x 200 scan pages); only the
+		// newest one still has stored bytes, so run 1 ends mid-set and run 2 must finish it.
+		var rows []models.Upload
+		for i := 0; i < 801; i++ {
+			h, err := mh.Sum([]byte(fmt.Sprintf("cursor-%d", i)), mh.SHA2_256, -1)
+			require.NoError(tb, err)
+			rows = append(rows, models.Upload{UserID: user.ID, Hash: h, Protocol: reclaimProtoName, Size: 5})
+		}
+		require.NoError(tb, ctx.DB().Create(&rows).Error)
+		require.NoError(tb, ctx.DB().Exec("UPDATE uploads SET deleted_at = ?",
+			time.Now().UTC().Add(-40*24*time.Hour)).Error)
+
+		hLast, err := mh.Sum([]byte("cursor-800"), mh.SHA2_256, -1)
+		require.NoError(tb, err)
+		lastKey := proto.EncodeFileName(core.NewStorageHashFromMultihash(hLast, 0, nil))
+		require.NoError(tb, ctx.DB().Create(&models.RenterObject{
+			Protocol: reclaimProtoName, Bucket: reclaimProtoName, ObjectKey: lastKey,
+			SiaObjectID: strings.Repeat("55", 32), Size: 5, Status: models.RenterObjectStatusUploaded,
+		}).Error)
+
+		pin := reclaimPinService(tb, ctx)
+		run1, err := pin.ReclaimOrphanedUploads(context.Background())
+		require.NoError(tb, err)
+		assert.Zero(tb, run1.Abandoned, "the first run exhausts its scan budget before the stored bytes")
+		run2, err := pin.ReclaimOrphanedUploads(context.Background())
+		require.NoError(tb, err)
+		assert.Equal(tb, 1, run2.Abandoned, "the second run resumes from the cursor and finds the last row")
+	}, reclaimPinOpts()...)
+}

@@ -35,6 +35,11 @@ const (
 	// stays O(window) instead of O(all-time) — tombstone rows are never hard-deleted. A
 	// deletion still pending past the window is abandoned — not redriven, counted, logged.
 	reclaimRedriveWindow = 30 * 24 * time.Hour
+
+	// reclaimProbeBudget bounds one abandonment-probe drain to four scan pages. Tombstones
+	// never leave the candidate set, so the probe resumes from a keyset cursor; sets within
+	// budget drain fully every run, larger ones rotate across runs without going blind.
+	reclaimProbeBudget = 4 * reclaimRedriveBatchSize
 )
 
 // ReclaimReport summarizes one reclaim run; failed operations converge on later runs through
@@ -48,7 +53,7 @@ type ReclaimReport struct {
 	RedriveAttempted int // byte-deletion attempts made by the redrive pass (resolved/refused rows and pre-delete failures do not count)
 	RestoreRefused   int // active-twin restore refusals this run (attempts, not distinct uploads); pins survive, bytes stay
 	Failed           int // operations that errored this run (event fires and redrive restore failures are logged, not counted)
-	Abandoned        int // old tombstones that still have stored bytes; one oldest-first probe page per run, so a lower bound
+	Abandoned        int // old tombstones that still have stored bytes; exact per run unless the backlog exceeds reclaimProbeBudget, then a lower bound
 }
 
 // reclaimScheduleDef builds the daily 04:00 UTC schedule. The registry consumes only the
@@ -602,70 +607,92 @@ func (p *PinServiceDefault) redriveTombstonedBytes(ctx context.Context, renter c
 	return p.deleteArtifactBytes(ctx, renter, upload, sproto, objectKey)
 }
 
-// probeAbandonedTombstones surfaces deletions the redrive window abandons: tombstones older
-// than the window are never redriven, so stored bytes behind one would otherwise leave no trace.
+// probeCursor marks where the abandonment probe resumes: the last (deleted_at, id) it scanned.
+type probeCursor struct {
+	deletedAt gorm.DeletedAt
+	id        uint
+	set       bool
+}
+
+// probeAbandonedTombstones surfaces deletions the redrive window abandons: tombstones older than
+// the window are never redriven, so stored bytes behind one would otherwise leave no trace. Rows
+// never leave the candidate set once resolved, so a resumable keyset cursor keeps later pages reachable.
 func (p *PinServiceDefault) probeAbandonedTombstones(ctx context.Context, windowStart time.Time, report *ReclaimReport) error {
-	var old []models.Upload
-	err := db.RetryableComponentLock(p, func(tx *gorm.DB) *gorm.DB {
-		return tx.WithContext(ctx).Unscoped().
-			Where("deleted_at IS NOT NULL AND deleted_at < ?", windowStart).
-			Order("deleted_at ASC").
-			Order("id ASC").
-			Limit(reclaimRedriveBatchSize).
-			Find(&old)
-	})
-	if err != nil {
-		return fmt.Errorf("failed to scan tombstones past the redrive window: %w", err)
-	}
-	if len(old) == 0 {
-		return nil
-	}
-
-	ids := make([]uint, len(old))
-	for i := range old {
-		ids[i] = old[i].ID
-	}
-	pinCounts, err := p.bulkActivePinCounts(ctx, ids)
-	if err != nil {
-		return err
-	}
-
-	fetch := make(map[string][]string, len(old))
-	keyOf := make(map[uint]string, len(old))
-	for i := range old {
-		upload := &old[i]
-		if pinCounts[upload.ID] > 0 {
-			continue // a live pin legitimately holds these bytes
+	scanned := 0
+	for scanned < reclaimProbeBudget {
+		limit := min(reclaimRedriveBatchSize, reclaimProbeBudget-scanned)
+		var old []models.Upload
+		err := db.RetryableComponentLock(p, func(tx *gorm.DB) *gorm.DB {
+			query := tx.WithContext(ctx).Unscoped().
+				Where("deleted_at IS NOT NULL AND deleted_at < ?", windowStart)
+			if p.probeCursor.set {
+				query = query.Where("(deleted_at > ? OR (deleted_at = ? AND id > ?))",
+					p.probeCursor.deletedAt, p.probeCursor.deletedAt, p.probeCursor.id)
+			}
+			return query.Order("deleted_at ASC").Order("id ASC").Limit(limit).Find(&old)
+		})
+		if err != nil {
+			return fmt.Errorf("failed to scan tombstones past the redrive window: %w", err)
 		}
-		_, objectKey, ok := p.resolveStorageKey(upload)
-		if !ok {
-			continue
+		if len(old) == 0 {
+			p.probeCursor = probeCursor{}
+			break
 		}
-		keyOf[upload.ID] = objectKey
-		fetch[upload.Protocol] = append(fetch[upload.Protocol], objectKey)
-	}
 
-	records, err := p.bulkStorageRecords(ctx, fetch)
-	if err != nil {
-		return err
-	}
+		ids := make([]uint, len(old))
+		for i := range old {
+			ids[i] = old[i].ID
+		}
+		pinCounts, err := p.bulkActivePinCounts(ctx, ids)
+		if err != nil {
+			return err
+		}
 
-	for i := range old {
-		upload := &old[i]
-		objectKey, ok := keyOf[upload.ID]
-		if !ok {
-			continue
+		fetch := make(map[string][]string, len(old))
+		keyOf := make(map[uint]string, len(old))
+		for i := range old {
+			upload := &old[i]
+			if pinCounts[upload.ID] > 0 {
+				continue // a live pin legitimately holds these bytes
+			}
+			_, objectKey, ok := p.resolveStorageKey(upload)
+			if !ok {
+				continue
+			}
+			keyOf[upload.ID] = objectKey
+			fetch[upload.Protocol] = append(fetch[upload.Protocol], objectKey)
 		}
-		record, found := records[upload.Protocol][objectKey]
-		if !found {
-			continue
+
+		records, err := p.bulkStorageRecords(ctx, fetch)
+		if err != nil {
+			return err
 		}
-		report.Abandoned++
-		p.Logger().Warn("tombstoned upload past the redrive window still has stored bytes; deletion will not be retried",
-			zap.Uint("upload_id", upload.ID),
-			zap.String("protocol", upload.Protocol),
-			zap.String("object_key", objectKey),
-			zap.String("status", string(record.Status)))
+
+		for i := range old {
+			upload := &old[i]
+			objectKey, ok := keyOf[upload.ID]
+			if !ok {
+				continue
+			}
+			record, found := records[upload.Protocol][objectKey]
+			if !found {
+				continue
+			}
+			report.Abandoned++
+			p.Logger().Warn("tombstoned upload past the redrive window still has stored bytes; deletion will not be retried",
+				zap.Uint("upload_id", upload.ID),
+				zap.String("protocol", upload.Protocol),
+				zap.String("object_key", objectKey),
+				zap.String("status", string(record.Status)))
+		}
+
+		if len(old) < limit {
+			p.probeCursor = probeCursor{} // reached the newest row; next run wraps to the oldest
+			break
+		}
+		last := old[len(old)-1]
+		p.probeCursor = probeCursor{set: true, deletedAt: last.DeletedAt, id: last.ID}
+		scanned += len(old)
 	}
 	return nil
 }
