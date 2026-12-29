@@ -55,8 +55,8 @@ func TestPinService_CreatePin_DuplicateClaimIsIdempotent(t *testing.T) {
 }
 
 // Hard-delete + unique-index interop: unpin removes the row outright so the same user can
-// re-pin. A second user's pin is kept so the unpin does not trigger reference-aware reclaim
-// (the upload row must survive for the re-pin to resolve).
+// re-pin. The shared upload row survives even when this was its last pin, so the re-pin
+// resolves against it.
 func TestPinService_DeletePin_ThenRepinSucceeds(t *testing.T) {
 	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
 		svc := core.GetService[core.PinService](ctx, core.PIN_SERVICE)
@@ -76,9 +76,6 @@ func TestPinService_DeletePin_ThenRepinSucceeds(t *testing.T) {
 		pin, err := svc.CreatePin(context.Background(), &models.Pin{UserID: 1, UploadID: upload.ID}, nil)
 		require.NoError(tb, err)
 		require.NotNil(tb, pin)
-
-		// Keep the upload referenced so unpinning does not reclaim it.
-		require.NoError(tb, ctx.DB().Create(&models.Pin{UserID: 2, UploadID: upload.ID}).Error)
 
 		require.NoError(tb, svc.DeletePin(context.Background(), pin.ID))
 

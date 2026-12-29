@@ -68,13 +68,10 @@ type PinService interface {
 	// GetPinData retrieves the protocol-specific data for a pin
 	GetPinData(ctx context.Context, pin *models.Pin) (interface{}, error)
 
-	// DeletePin deletes a pin and its associated protocol data by ID
+	// DeletePin deletes a pin and its associated protocol data by ID. Unpinning is
+	// reference bookkeeping only: it never deletes the upload row or its artifact,
+	// regardless of remaining pin counts.
 	DeletePin(ctx context.Context, id uint) error
-
-	// ReleaseUpload performs reference-aware reclaim: it counts the remaining pins and,
-	// only when none remain, deletes the upload record and its artifact. A missing row
-	// or remaining pins are no-op successes, so concurrent last-unpins settle safely.
-	ReleaseUpload(ctx context.Context, uploadID uint) error
 
 	// QueryPin queries for a pin based on the provided query and filter
 	QueryPin(ctx context.Context, query interface{}, filter PinFilter) (*models.Pin, error)
