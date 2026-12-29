@@ -838,7 +838,7 @@ func TestReclaimOrphanedUploads_TombstonedPinnedSharerProtectsBytes(t *testing.T
 }
 
 // TestReclaimOrphanedUploads_MixedPageClassification pins that bulk classification skips only
-// resolved, deferred, and unresolvable rows; candidates and pinned rows are still processed.
+// resolved and deferred rows; candidates and pinned rows are still processed.
 func TestReclaimOrphanedUploads_MixedPageClassification(t *testing.T) {
 	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
 		proto := reclaimTestProtocol(tb)
