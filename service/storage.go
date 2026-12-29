@@ -230,6 +230,22 @@ func (s StorageServiceDefault) UploadObject(ctx context.Context, request core.St
 
 	meta, err := s.metadata.GetUpload(ctx, request.Protocol().Name(), hash)
 	if err == nil {
+		// Cache hit with a user identity: join the globally-existing artifact into
+		// the requesting user's space instead of re-uploading (first-wins dedup).
+		// Import is metadata-only and idempotent, so provenance stays with the
+		// original. Best-effort: a failed import warns and still returns the
+		// existing metadata — the upload must not fail for membership. Requests
+		// without user identity keep the legacy account-path behavior.
+		if params := request.MuParams(); params != nil && params.UserID != 0 {
+			objectKey := []byte(request.Protocol().EncodeFileName(hash))
+			if importErr := s.renter.ImportObjectToSpace(ctx, params.UserID, request.Protocol().Name(), objectKey); importErr != nil {
+				s.Logger().Warn("space import of cached upload failed; returning existing metadata",
+					zap.Uint("userID", params.UserID),
+					zap.String("protocol", request.Protocol().Name()),
+					zap.String("objectKey", string(objectKey)),
+					zap.Error(importErr))
+			}
+		}
 		storageMetrics.UploadDuration.Observe(time.Since(startTime).Seconds())
 		storageMetrics.StorageCacheHits.Inc()
 		return meta, nil
@@ -447,6 +463,36 @@ func (s StorageServiceDefault) DeleteObjectProof(ctx context.Context, protocol c
 
 	return core.MetricTrack(storageMetrics.DeleteDuration, storageMetrics.DeleteErrors, func() error {
 		return s.renter.DeleteObject(ctx, protocol.Name(), s.getProofPath(protocol, objectHash))
+	})
+}
+
+// ImportObject pins via the renter's space import; the object key is
+// protocol.EncodeFileName(hash), the encoding every renter_objects row uses.
+func (s StorageServiceDefault) ImportObject(ctx context.Context, userID uint, protocol core.StorageProtocol, hash core.StorageHash) error {
+	ctx, span := core.TraceMethod(ctx, "StorageServiceDefault.ImportObject",
+		core.WithAttributes(attribute.String("hash", hash.String())))
+	defer span.End()
+
+	// Space-routed operations require a non-zero user id.
+	if userID == 0 {
+		return core.ErrUploadUserRequired
+	}
+
+	return s.renter.ImportObjectToSpace(ctx, userID, protocol.Name(), []byte(protocol.EncodeFileName(hash)))
+}
+
+func (s StorageServiceDefault) DeleteObjectForUser(ctx context.Context, userID uint, protocol core.StorageProtocol, hash core.StorageHash) error {
+	ctx, span := core.TraceMethod(ctx, "StorageServiceDefault.DeleteObjectForUser",
+		core.WithAttributes(attribute.String("hash", hash.String())))
+	defer span.End()
+
+	// Space-routed operations require a non-zero user id.
+	if userID == 0 {
+		return core.ErrUploadUserRequired
+	}
+
+	return core.MetricTrack(storageMetrics.DeleteDuration, storageMetrics.DeleteErrors, func() error {
+		return s.renter.DeleteObjectForUser(ctx, userID, protocol.Name(), protocol.EncodeFileName(hash))
 	})
 }
 

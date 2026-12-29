@@ -49,3 +49,5 @@ etc.worktrees/
 
 # planning and analysis docs stay local
 *.md
+!README.md
+!AGENTS.md
