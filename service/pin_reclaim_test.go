@@ -930,3 +930,74 @@ func TestReclaimOrphanedUploads_MixedPageClassification(t *testing.T) {
 		assert.True(tb, pinnedRow.DeletedAt.Time.IsZero(), "the pinned row must be restored to visible")
 	}, reclaimPinOpts()...)
 }
+
+// TestReclaimOrphanedUploads_AbandonedProbeCountsStuckBytes pins that tombstones past the redrive
+// window with stored bytes count in Abandoned and are never deleted; pinned rows are not counted.
+func TestReclaimOrphanedUploads_AbandonedProbeCountsStuckBytes(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		proto := reclaimTestProtocol(tb)
+		user := models.User{Email: "reclaim-abandoned@example.com"}
+		require.NoError(tb, ctx.DB().Create(&user).Error)
+
+		newTombstone := func(content string, size uint64, age time.Duration) (*models.Upload, string) {
+			h, err := mh.Sum([]byte(content), mh.SHA2_256, -1)
+			require.NoError(tb, err)
+			upload := &models.Upload{UserID: user.ID, Hash: h, Protocol: reclaimProtoName, Size: size}
+			require.NoError(tb, ctx.DB().Create(upload).Error)
+			key := proto.EncodeFileName(core.NewStorageHashFromMultihash(h, 0, nil))
+			require.NoError(tb, ctx.DB().Exec("UPDATE uploads SET deleted_at = ? WHERE id = ?",
+				time.Now().UTC().Add(-age), upload.ID).Error)
+			return upload, key
+		}
+
+		_, stuckKey := newTombstone("abandoned-stuck", 7, 40*24*time.Hour)
+		require.NoError(tb, ctx.DB().Create(&models.RenterObject{
+			Protocol: reclaimProtoName, Bucket: reclaimProtoName, ObjectKey: stuckKey,
+			SiaObjectID: strings.Repeat("11", 32), Size: 7, Status: models.RenterObjectStatusUploaded,
+		}).Error)
+
+		_, _ = newTombstone("abandoned-gone", 3, 45*24*time.Hour)
+
+		pinnedUpload, pinnedKey := newTombstone("abandoned-pinned", 9, 40*24*time.Hour)
+		require.NoError(tb, ctx.DB().Create(&models.RenterObject{
+			Protocol: reclaimProtoName, Bucket: reclaimProtoName, ObjectKey: pinnedKey,
+			SiaObjectID: strings.Repeat("22", 32), Size: 9, Status: models.RenterObjectStatusUploaded,
+		}).Error)
+		require.NoError(tb, ctx.DB().Create(&models.Pin{UploadID: pinnedUpload.ID, UserID: user.ID}).Error)
+
+		_, candKey := newTombstone("abandoned-candidate", 17, 2*time.Hour)
+		require.NoError(tb, ctx.DB().Create(&models.RenterObject{
+			Protocol: reclaimProtoName, Bucket: reclaimProtoName, ObjectKey: candKey,
+			SiaObjectID: strings.Repeat("33", 32), Size: 17, Status: models.RenterObjectStatusUploaded,
+		}).Error)
+
+		renter := coreTesting.GetMockRenterService(ctx)
+		var deleteCalls int
+		renter.On("DeleteObjectForUser", mock.Anything, user.ID, reclaimProtoName, candKey).
+			Return(func(_ context.Context, _ uint, protocol, key string) error {
+				deleteCalls++
+				require.NoError(tb, ctx.DB().Unscoped().
+					Where("protocol = ? AND object_key = ?", protocol, key).
+					Delete(&models.RenterObject{}).Error)
+				return nil
+			}).Maybe()
+
+		pin := reclaimPinService(tb, ctx)
+		report, err := pin.ReclaimOrphanedUploads(context.Background())
+		require.NoError(tb, err)
+		assert.Zero(tb, report.OrphansScanned, "pass 1 finds no active zero-pin uploads")
+		assert.Equal(tb, 1, report.Abandoned, "only the old tombstone with stored bytes is abandoned")
+		assert.Equal(tb, 1, report.BytesDeleted)
+		assert.Equal(tb, 1, report.RedriveAttempted)
+		assert.Equal(tb, 1, deleteCalls, "the in-window candidate deletes; abandoned rows are never deleted")
+
+		var stuckRecords int64
+		require.NoError(tb, ctx.DB().Unscoped().Model(&models.RenterObject{}).
+			Where("object_key = ?", stuckKey).Count(&stuckRecords).Error)
+		assert.EqualValues(tb, 1, stuckRecords, "abandoned bytes stay in storage")
+
+		var pinnedRow models.Upload
+		require.NoError(tb, ctx.DB().Unscoped().First(&pinnedRow, pinnedUpload.ID).Error)
+		assert.False(tb, pinnedRow.DeletedAt.Time.IsZero(), "the pinned tombstone stays hidden; restore happens in-window only")
+	}, reclaimPinOpts()...)
+}

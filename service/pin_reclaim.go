@@ -38,8 +38,8 @@ const (
 )
 
 // ReclaimReport summarizes one reclaim run; failed operations converge on later runs through
-// the redrive pass while the tombstone stays within reclaimRedriveWindow — a deletion still
-// pending past that window is abandoned without surfacing.
+// the redrive pass while the tombstone stays within reclaimRedriveWindow. A deletion still
+// pending past that window is abandoned: counted in Abandoned, logged per upload, never retried.
 type ReclaimReport struct {
 	OrphansScanned   int // active uploads with zero pins considered in pass 1
 	Tombstoned       int // upload rows tombstoned by this run (winner-takes-all)
@@ -48,6 +48,7 @@ type ReclaimReport struct {
 	RedriveAttempted int // byte-deletion attempts made by the redrive pass (resolved/refused rows and pre-delete failures do not count)
 	RestoreRefused   int // active-twin restore refusals this run (attempts, not distinct uploads); pins survive, bytes stay
 	Failed           int // operations that errored this run (event fires and redrive restore failures are logged, not counted)
+	Abandoned        int // old tombstones that still have stored bytes; one oldest-first probe page per run, so a lower bound
 }
 
 // reclaimScheduleDef builds the daily 04:00 UTC schedule. The registry consumes only the
@@ -99,6 +100,7 @@ func (j *ReclaimOrphanedUploadsJob) Run(ctx core.Context, eventCtx context.Conte
 		zap.Int("redrive_attempted", report.RedriveAttempted),
 		zap.Int("restore_refused", report.RestoreRefused),
 		zap.Int("failed", report.Failed),
+		zap.Int("abandoned", report.Abandoned),
 		zap.Error(err))
 	return err
 }
@@ -263,6 +265,12 @@ func (p *PinServiceDefault) ReclaimOrphanedUploads(ctx context.Context) (Reclaim
 			break
 		}
 		after = &tombstoned[len(tombstoned)-1]
+	}
+
+	if err := p.probeAbandonedTombstones(ctx, windowStart, &report); err != nil {
+		return report, errors.Join(
+			fmt.Errorf("failed to probe abandoned tombstones: %w", err),
+			errors.Join(failures...))
 	}
 
 	if len(failures) > 0 {
@@ -501,47 +509,50 @@ func (p *PinServiceDefault) restoreTombstonedIfPinned(ctx context.Context, uploa
 	// within a run, so there is no transient failure mode that would need resetting per retry.
 	var refused bool
 	err := db.RetryableComponentLock(p, func(tx *gorm.DB) *gorm.DB {
+		// RetryOnLock passes the component's shared handle, and AddError mutates its receiver.
+		// Work on a session clone so errors added here never leak into later queries.
+		txn := tx.Session(&gorm.Session{NewDB: true})
 		var pinCount int64
-		if err := tx.WithContext(ctx).Model(&models.Pin{}).
+		if err := txn.WithContext(ctx).Model(&models.Pin{}).
 			Where("upload_id = ? AND deleted_at IS NULL", uploadID).
 			Count(&pinCount).Error; err != nil {
-			tx.AddError(err)
-			return tx
+			txn.AddError(err)
+			return txn
 		}
 		if pinCount == 0 {
-			return tx
+			return txn
 		}
 		// Clearing deleted_at recomputes is_active to 1, so restoring over another ACTIVE row of
 		// the same (protocol, hash) would trip uk_uploads_protocol_hash_active. Detect that twin
 		// first and fail explicitly instead of surfacing a bare duplicate-key error.
 		var upload models.Upload
-		if err := tx.WithContext(ctx).Model(&models.Upload{}).Unscoped().
+		if err := txn.WithContext(ctx).Model(&models.Upload{}).Unscoped().
 			Where("id = ?", uploadID).First(&upload).Error; err != nil {
-			tx.AddError(err)
-			return tx
+			txn.AddError(err)
+			return txn
 		}
 		var otherActive int64
-		if err := tx.WithContext(ctx).Model(&models.Upload{}).
+		if err := txn.WithContext(ctx).Model(&models.Upload{}).
 			Where("protocol = ? AND hash = ? AND id <> ? AND deleted_at IS NULL",
 				upload.Protocol, upload.Hash, uploadID).
 			Count(&otherActive).Error; err != nil {
-			tx.AddError(err)
-			return tx
+			txn.AddError(err)
+			return txn
 		}
 		if otherActive > 0 {
 			refused = true
-			tx.AddError(fmt.Errorf(
+			txn.AddError(fmt.Errorf(
 				"cannot restore upload %d: %d active upload(s) already own protocol %q hash %q; "+
 					"restoring would violate uk_uploads_protocol_hash_active",
 				uploadID, otherActive, upload.Protocol, upload.Hash))
-			return tx
+			return txn
 		}
-		if err := tx.WithContext(ctx).Model(&models.Upload{}).Unscoped().
+		if err := txn.WithContext(ctx).Model(&models.Upload{}).Unscoped().
 			Where("id = ? AND deleted_at IS NOT NULL", uploadID).
 			Update("deleted_at", nil).Error; err != nil {
-			tx.AddError(err)
+			txn.AddError(err)
 		}
-		return tx
+		return txn
 	})
 	return refused, err
 }
@@ -589,6 +600,74 @@ func (p *PinServiceDefault) redriveTombstonedBytes(ctx context.Context, renter c
 	}
 
 	return p.deleteArtifactBytes(ctx, renter, upload, sproto, objectKey)
+}
+
+// probeAbandonedTombstones surfaces deletions the redrive window abandons: tombstones older
+// than the window are never redriven, so stored bytes behind one would otherwise leave no trace.
+func (p *PinServiceDefault) probeAbandonedTombstones(ctx context.Context, windowStart time.Time, report *ReclaimReport) error {
+	var old []models.Upload
+	err := db.RetryableComponentLock(p, func(tx *gorm.DB) *gorm.DB {
+		return tx.WithContext(ctx).Unscoped().
+			Where("deleted_at IS NOT NULL AND deleted_at < ?", windowStart).
+			Order("deleted_at ASC").
+			Order("id ASC").
+			Limit(reclaimRedriveBatchSize).
+			Find(&old)
+	})
+	if err != nil {
+		return fmt.Errorf("failed to scan tombstones past the redrive window: %w", err)
+	}
+	if len(old) == 0 {
+		return nil
+	}
+
+	ids := make([]uint, len(old))
+	for i := range old {
+		ids[i] = old[i].ID
+	}
+	pinCounts, err := p.bulkActivePinCounts(ctx, ids)
+	if err != nil {
+		return err
+	}
+
+	fetch := make(map[string][]string, len(old))
+	keyOf := make(map[uint]string, len(old))
+	for i := range old {
+		upload := &old[i]
+		if pinCounts[upload.ID] > 0 {
+			continue // a live pin legitimately holds these bytes
+		}
+		_, objectKey, ok := p.resolveStorageKey(upload)
+		if !ok {
+			continue
+		}
+		keyOf[upload.ID] = objectKey
+		fetch[upload.Protocol] = append(fetch[upload.Protocol], objectKey)
+	}
+
+	records, err := p.bulkStorageRecords(ctx, fetch)
+	if err != nil {
+		return err
+	}
+
+	for i := range old {
+		upload := &old[i]
+		objectKey, ok := keyOf[upload.ID]
+		if !ok {
+			continue
+		}
+		record, found := records[upload.Protocol][objectKey]
+		if !found {
+			continue
+		}
+		report.Abandoned++
+		p.Logger().Warn("tombstoned upload past the redrive window still has stored bytes; deletion will not be retried",
+			zap.Uint("upload_id", upload.ID),
+			zap.String("protocol", upload.Protocol),
+			zap.String("object_key", objectKey),
+			zap.String("status", string(record.Status)))
+	}
+	return nil
 }
 
 type redriveSkip struct {
@@ -651,6 +730,28 @@ func (p *PinServiceDefault) bulkActivePinCounts(ctx context.Context, ids []uint)
 	return counts, nil
 }
 
+// bulkStorageRecords fetches one query per protocol for its key list. Keys with no row are
+// absent from the result; callers treat absence as no stored bytes.
+func (p *PinServiceDefault) bulkStorageRecords(ctx context.Context, fetch map[string][]string) (map[string]map[string]models.RenterObject, error) {
+	records := make(map[string]map[string]models.RenterObject, len(fetch))
+	for protocol, keys := range fetch {
+		var found []models.RenterObject
+		if err := db.RetryableComponentLock(p, func(tx *gorm.DB) *gorm.DB {
+			return tx.WithContext(ctx).
+				Where("protocol = ? AND object_key IN ?", protocol, keys).
+				Find(&found)
+		}); err != nil {
+			return nil, fmt.Errorf("failed to bulk-fetch storage records for protocol %q: %w", protocol, err)
+		}
+		byKey := make(map[string]models.RenterObject, len(found))
+		for _, record := range found {
+			byKey[record.ObjectKey] = record
+		}
+		records[protocol] = byKey
+	}
+	return records, nil
+}
+
 // classifyRedrivePage decides which tombstones on a page can be skipped without per-row queries.
 func (p *PinServiceDefault) classifyRedrivePage(ctx context.Context, page []models.Upload) (map[uint]redriveSkip, error) {
 	ids := make([]uint, len(page))
@@ -679,21 +780,9 @@ func (p *PinServiceDefault) classifyRedrivePage(ctx context.Context, page []mode
 		fetch[upload.Protocol] = append(fetch[upload.Protocol], objectKey)
 	}
 
-	records := make(map[string]map[string]models.RenterObject, len(fetch))
-	for protocol, keys := range fetch {
-		var found []models.RenterObject
-		if err := db.RetryableComponentLock(p, func(tx *gorm.DB) *gorm.DB {
-			return tx.WithContext(ctx).
-				Where("protocol = ? AND object_key IN ?", protocol, keys).
-				Find(&found)
-		}); err != nil {
-			return nil, fmt.Errorf("failed to bulk-fetch storage records for protocol %q: %w", protocol, err)
-		}
-		byKey := make(map[string]models.RenterObject, len(found))
-		for _, record := range found {
-			byKey[record.ObjectKey] = record
-		}
-		records[protocol] = byKey
+	records, err := p.bulkStorageRecords(ctx, fetch)
+	if err != nil {
+		return nil, err
 	}
 
 	for i := range page {
