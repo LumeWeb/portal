@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1076,5 +1077,51 @@ func TestReclaimOrphanedUploads_ProbeCursorResumesAcrossRuns(t *testing.T) {
 		run2, err := pin.ReclaimOrphanedUploads(context.Background())
 		require.NoError(tb, err)
 		assert.Equal(tb, 1, run2.Abandoned, "the second run resumes from the cursor and finds the last row")
+	}, reclaimPinOpts()...)
+}
+
+// TestReclaimOrphanedUploads_ConcurrentProbeRunsStayRaceFree pins that overlapping reclaim runs do
+// not race on the probe cursor: two goroutines drain an out-of-window backlog at once, both complete
+// cleanly, and neither run deletes bytes or attempts a redrive.
+func TestReclaimOrphanedUploads_ConcurrentProbeRunsStayRaceFree(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		reclaimTestProtocol(tb)
+		user := models.User{Email: "reclaim-concurrent@example.com"}
+		require.NoError(tb, ctx.DB().Create(&user).Error)
+
+		// 601 out-of-window tombstones span four probe pages, so two concurrent runs interleave
+		// cursor loads and saves throughout the drain. No renter fixtures: the probe only scans
+		// and reports, which keeps the mock surface out of the concurrent path entirely.
+		var rows []models.Upload
+		for i := 0; i < 601; i++ {
+			h, err := mh.Sum([]byte(fmt.Sprintf("concurrent-%d", i)), mh.SHA2_256, -1)
+			require.NoError(tb, err)
+			rows = append(rows, models.Upload{UserID: user.ID, Hash: h, Protocol: reclaimProtoName, Size: 5})
+		}
+		require.NoError(tb, ctx.DB().Create(&rows).Error)
+		require.NoError(tb, ctx.DB().Exec("UPDATE uploads SET deleted_at = ?",
+			time.Now().UTC().Add(-40*24*time.Hour)).Error)
+
+		type runResult struct {
+			report service.ReclaimReport
+			err    error
+		}
+		pin := reclaimPinService(tb, ctx)
+		results := make([]runResult, 2)
+		var wg sync.WaitGroup
+		for i := 0; i < 2; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				report, err := pin.ReclaimOrphanedUploads(context.Background())
+				results[i] = runResult{report: report, err: err}
+			}(i)
+		}
+		wg.Wait()
+		for i := 0; i < 2; i++ {
+			require.NoError(tb, results[i].err, "concurrent run %d completes cleanly", i)
+			assert.Zero(tb, results[i].report.BytesDeleted, "a concurrent probe run never deletes bytes")
+			assert.Zero(tb, results[i].report.RedriveAttempted, "a concurrent probe run never attempts redrive")
+		}
 	}, reclaimPinOpts()...)
 }

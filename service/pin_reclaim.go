@@ -614,6 +614,21 @@ type probeCursor struct {
 	set       bool
 }
 
+// loadProbeCursor snapshots the resume point under the service mutex so overlapping runs
+// never read a half-updated keyset.
+func (p *PinServiceDefault) loadProbeCursor() probeCursor {
+	p.mutex.RLock()
+	defer p.mutex.RUnlock()
+	return p.probeCursor
+}
+
+// saveProbeCursor stores the resume point under the service mutex.
+func (p *PinServiceDefault) saveProbeCursor(cursor probeCursor) {
+	p.mutex.Lock()
+	defer p.mutex.Unlock()
+	p.probeCursor = cursor
+}
+
 // probeAbandonedTombstones surfaces deletions the redrive window abandons: tombstones older than
 // the window are never redriven, so stored bytes behind one would otherwise leave no trace. Rows
 // never leave the candidate set once resolved, so a resumable keyset cursor keeps later pages reachable.
@@ -621,13 +636,14 @@ func (p *PinServiceDefault) probeAbandonedTombstones(ctx context.Context, window
 	scanned := 0
 	for scanned < reclaimProbeBudget {
 		limit := min(reclaimRedriveBatchSize, reclaimProbeBudget-scanned)
+		cur := p.loadProbeCursor()
 		var old []models.Upload
 		err := db.RetryableComponentLock(p, func(tx *gorm.DB) *gorm.DB {
 			query := tx.WithContext(ctx).Unscoped().
 				Where("deleted_at IS NOT NULL AND deleted_at < ?", windowStart)
-			if p.probeCursor.set {
+			if cur.set {
 				query = query.Where("(deleted_at > ? OR (deleted_at = ? AND id > ?))",
-					p.probeCursor.deletedAt, p.probeCursor.deletedAt, p.probeCursor.id)
+					cur.deletedAt, cur.deletedAt, cur.id)
 			}
 			return query.Order("deleted_at ASC").Order("id ASC").Limit(limit).Find(&old)
 		})
@@ -635,7 +651,7 @@ func (p *PinServiceDefault) probeAbandonedTombstones(ctx context.Context, window
 			return fmt.Errorf("failed to scan tombstones past the redrive window: %w", err)
 		}
 		if len(old) == 0 {
-			p.probeCursor = probeCursor{}
+			p.saveProbeCursor(probeCursor{})
 			break
 		}
 
@@ -687,11 +703,11 @@ func (p *PinServiceDefault) probeAbandonedTombstones(ctx context.Context, window
 		}
 
 		if len(old) < limit {
-			p.probeCursor = probeCursor{} // reached the newest row; next run wraps to the oldest
+			p.saveProbeCursor(probeCursor{}) // reached the newest row; next run wraps to the oldest
 			break
 		}
 		last := old[len(old)-1]
-		p.probeCursor = probeCursor{set: true, deletedAt: last.DeletedAt, id: last.ID}
+		p.saveProbeCursor(probeCursor{set: true, deletedAt: last.DeletedAt, id: last.ID})
 		scanned += len(old)
 	}
 	return nil

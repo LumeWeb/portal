@@ -35,8 +35,8 @@ type PinServiceDefault struct {
 	cron     core.CronService
 	models   map[string]data_models.PinDataModel
 	mutex    *sync.RWMutex
-	// probeCursor is ephemeral reclaim-probe state, not persisted across restarts: worst-case
-	// overlap only skews counts, never stored data, and a restart resumes from the oldest row.
+	// probeCursor marks where the abandonment probe resumes; the service mutex guards it so
+	// overlapping runs cannot race on the keyset. A restart resumes from the oldest row.
 	probeCursor probeCursor
 }
 
