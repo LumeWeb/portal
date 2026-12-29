@@ -232,6 +232,9 @@ func (p *PinServiceDefault) PinByID(ctx context.Context, uploadId uint, userId u
 	)
 }
 
+// UploadPinnedGlobal reports whether ANY account holds an active pin on the hash —
+// the boolean form of GetAllPinsByHash (delegates with userId 0 = "any user"). Active
+// pins are the single source of truth for reference checks; no counters exist.
 func (p *PinServiceDefault) UploadPinnedGlobal(ctx context.Context, hash core.StorageHash) (bool, error) {
 	ctx, span := core.TraceMethod(ctx, "PinServiceDefault.UploadPinnedGlobal")
 	defer span.End()
@@ -239,6 +242,8 @@ func (p *PinServiceDefault) UploadPinnedGlobal(ctx context.Context, hash core.St
 	return p.UploadPinnedByUser(ctx, hash, 0)
 }
 
+// UploadPinnedByUser reports whether the given user (any user when userId is 0)
+// holds an active pin on the hash. Active pins only; soft-deleted rows never count.
 func (p *PinServiceDefault) UploadPinnedByUser(ctx context.Context, hash core.StorageHash, userId uint) (bool, error) {
 	ctx, span := core.TraceMethod(ctx, "PinServiceDefault.UploadPinnedByUser")
 	defer span.End()
@@ -269,6 +274,11 @@ func (p *PinServiceDefault) UploadPinnedByUser(ctx context.Context, hash core.St
 	)
 }
 
+// GetAllPinsByHash is the canonical authority for "does any account hold an active
+// pin on this CID/hash?": len > 0 means referenced. Active pins under GORM's default
+// scope are the single source of truth (no counters); soft-deleted rows never count.
+// The uploads join does not filter deleted_at: pins on tombstoned uploads still count.
+// UploadPinnedGlobal is the boolean form of this check.
 func (p *PinServiceDefault) GetAllPinsByHash(ctx context.Context, hash core.StorageHash) ([]*models.Pin, error) {
 	ctx, span := core.TraceMethod(ctx, "PinServiceDefault.GetAllPinsByHash")
 	defer span.End()
@@ -296,6 +306,8 @@ func (p *PinServiceDefault) GetAllPinsByHash(ctx context.Context, hash core.Stor
 	)
 }
 
+// GetPinsByUploadID lists the ACTIVE pins for one upload (GORM default scope
+// excludes soft-deleted rows), consistent with GetAllPinsByHash's active-pin truth.
 func (p *PinServiceDefault) GetPinsByUploadID(ctx context.Context, uploadID uint) ([]*models.Pin, error) {
 	ctx, span := core.TraceMethod(ctx, "PinServiceDefault.GetPinsByUploadID")
 	defer span.End()
@@ -681,7 +693,11 @@ func (p *PinServiceDefault) UpdatePinData(ctx context.Context, pin *models.Pin, 
 	)
 }
 
-// Helper function to apply pin filters
+// applyPinFilters builds the shared pin query scope for QueryPin and friends.
+// UserID == 0 means "any user"; Hash/Protocol join uploads without filtering
+// uploads.deleted_at, so pins on tombstoned uploads still count as references.
+// GORM's default scope excludes soft-deleted pin rows: active pins are the single
+// source of truth for reference checks.
 func applyPinFilters(filter core.PinFilter) func(*gorm.DB) *gorm.DB {
 	return func(db *gorm.DB) *gorm.DB {
 		// Join with uploads table if we need to filter by upload properties
