@@ -14,6 +14,18 @@ import (
 	"go.lumeweb.com/portal/db/models"
 )
 
+// dbQueryTimeout bounds direct DB access in these tests so a hung query fails instead of
+// stalling the whole suite.
+const dbQueryTimeout = 10 * time.Second
+
+// boundedDB returns the test database handle with a timeout context attached for direct
+// query use inside a test case.
+func boundedDB(tb coreTesting.TB, ctx coreTesting.TestContext) *gorm.DB {
+	qctx, cancel := context.WithTimeout(ctx.GetContext(), dbQueryTimeout)
+	tb.Cleanup(cancel)
+	return ctx.DB().WithContext(qctx)
+}
+
 // Pin-reference authority tests: ACTIVE pins under GORM's default scope are the
 // single source of truth for reference checks (no independent counters exist).
 // These prove the canonical helpers' semantics and that DeleteUpload agrees.
@@ -71,7 +83,7 @@ func TestPinService_ActivePinTruth_CanonicalHelpers(t *testing.T) {
 		assert.False(tb, pinnedGlobal)
 
 		var intact models.Upload
-		require.NoError(tb, ctx.DB().First(&intact, upload.ID).Error,
+		require.NoError(tb, boundedDB(tb, ctx).First(&intact, upload.ID).Error,
 			"upload row must survive the last unpin")
 	}, opts...)
 }
@@ -89,11 +101,11 @@ func TestPinService_ActivePinTruth_SoftDeletedPinsDoNotCount(t *testing.T) {
 		upload, hash := seedUnpinUpload(tb, ctx, protocol, []byte("soft-delete-content"), 1)
 
 		var pin models.Pin
-		require.NoError(tb, ctx.DB().First(&pin, &models.Pin{UploadID: upload.ID, UserID: 1}).Error)
+		require.NoError(tb, boundedDB(tb, ctx).First(&pin, &models.Pin{UploadID: upload.ID, UserID: 1}).Error)
 
 		// Soft-delete the pin row out-of-band (the unpin path hard-deletes, but the
 		// default scope must exclude soft-deleted rows regardless of how they got there).
-		require.NoError(tb, ctx.DB().Exec("UPDATE pins SET deleted_at = ? WHERE id = ?",
+		require.NoError(tb, boundedDB(tb, ctx).Exec("UPDATE pins SET deleted_at = ? WHERE id = ?",
 			time.Now(), pin.ID).Error)
 
 		pins, err := pinService.GetAllPinsByHash(context.Background(), hash)
@@ -150,7 +162,7 @@ func TestPinService_ActivePinTruth_DeleteUploadAgreesWithCanonicalHelpers(t *tes
 			"tombstoned upload must not resolve through the default scope")
 
 		var tombstoned models.Upload
-		require.NoError(tb, ctx.DB().Unscoped().First(&tombstoned, upload.ID).Error,
+		require.NoError(tb, boundedDB(tb, ctx).Unscoped().First(&tombstoned, upload.ID).Error,
 			"upload row must survive as a tombstone, never be hard-deleted")
 		assert.True(tb, tombstoned.DeletedAt.Valid, "DeleteUpload must soft-delete (tombstone) the upload row")
 	}, opts...)

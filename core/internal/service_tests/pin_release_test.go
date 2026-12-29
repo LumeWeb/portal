@@ -59,10 +59,10 @@ func seedUnpinUpload(tb coreTesting.TB, ctx coreTesting.TestContext, protocol st
 	require.NoError(tb, err)
 
 	upload := &models.Upload{Protocol: protocol, Hash: mh, UserID: 1}
-	require.NoError(tb, ctx.DB().Create(upload).Error)
+	require.NoError(tb, boundedDB(tb, ctx).Create(upload).Error)
 
 	for _, userID := range userIDs {
-		require.NoError(tb, ctx.DB().Create(&models.Pin{UserID: userID, UploadID: upload.ID}).Error)
+		require.NoError(tb, boundedDB(tb, ctx).Create(&models.Pin{UserID: userID, UploadID: upload.ID}).Error)
 	}
 
 	return upload, &testStorageHash{hash: data, mh: mh}
@@ -84,12 +84,12 @@ func TestPinService_DeletePin_LastUnpin_KeepsUploadAndArtifact(t *testing.T) {
 		require.NoError(tb, pinService.DeletePinByHash(context.Background(), protocol, hash, 1))
 
 		var pinCount int64
-		require.NoError(tb, ctx.DB().Unscoped().Model(&models.Pin{}).
+		require.NoError(tb, boundedDB(tb, ctx).Unscoped().Model(&models.Pin{}).
 			Where("upload_id = ?", upload.ID).Count(&pinCount).Error)
 		assert.Zero(tb, pinCount, "unpin must hard-delete the pin row")
 
 		var intact models.Upload
-		require.NoError(tb, ctx.DB().First(&intact, upload.ID).Error,
+		require.NoError(tb, boundedDB(tb, ctx).First(&intact, upload.ID).Error,
 			"upload row must survive the last unpin")
 		_, err := core.GetService[core.UploadService](ctx, core.UPLOAD_SERVICE).
 			GetUpload(context.Background(), protocol, hash)
@@ -121,13 +121,13 @@ func TestPinService_Unpin_NeverReclaims_RegardlessOfPinCount(t *testing.T) {
 					require.NoError(tb, pinService.DeletePinByHash(context.Background(), protocol, hash, userID))
 
 					var intact models.Upload
-					require.NoError(tb, ctx.DB().First(&intact, upload.ID).Error,
+					require.NoError(tb, boundedDB(tb, ctx).First(&intact, upload.ID).Error,
 						"upload row must survive every unpin")
 					assert.Empty(tb, renterCalls(tb, ctx), "artifact deletion must never run from the unpin path")
 				}
 
 				var remaining int64
-				require.NoError(tb, ctx.DB().Unscoped().Model(&models.Pin{}).
+				require.NoError(tb, boundedDB(tb, ctx).Unscoped().Model(&models.Pin{}).
 					Where("upload_id = ?", upload.ID).Count(&remaining).Error)
 				assert.Zero(tb, remaining, "every pin row must be gone after unpinning all users")
 			}, opts...)
@@ -185,7 +185,7 @@ func TestPinService_DeletePin_PassesThroughToProtocolPinHandler(t *testing.T) {
 		upload, hash := seedUnpinUpload(tb, ctx, protocol, []byte("hook-passthrough-content"), 1)
 
 		var pin models.Pin
-		require.NoError(tb, ctx.DB().First(&pin, &models.Pin{UploadID: upload.ID, UserID: 1}).Error)
+		require.NoError(tb, boundedDB(tb, ctx).First(&pin, &models.Pin{UploadID: upload.ID, UserID: 1}).Error)
 
 		require.NoError(tb, pinService.DeletePin(context.Background(), pin.ID))
 
@@ -193,7 +193,7 @@ func TestPinService_DeletePin_PassesThroughToProtocolPinHandler(t *testing.T) {
 			"DeleteProtocolPin must be invoked exactly once with the deleted pin's ID")
 
 		var remaining int64
-		require.NoError(tb, ctx.DB().Unscoped().Model(&models.Pin{}).
+		require.NoError(tb, boundedDB(tb, ctx).Unscoped().Model(&models.Pin{}).
 			Where("upload_id = ?", upload.ID).Count(&remaining).Error)
 		assert.Zero(tb, remaining, "the pin row must still be hard-deleted")
 
