@@ -837,17 +837,14 @@ func TestReclaimOrphanedUploads_TombstonedPinnedSharerProtectsBytes(t *testing.T
 	}, reclaimPinOpts()...)
 }
 
-// TestReclaimOrphanedUploads_MixedPageClassification exercises the bulk redrive classifier on a
-// single page holding every skip kind plus a live candidate and a pinned tombstone: resolved and
-// deferred rows are skipped without attempts, the candidate's bytes are deleted once, and the
-// pinned row is restored — all in one run.
+// TestReclaimOrphanedUploads_MixedPageClassification pins that bulk classification skips only
+// resolved, deferred, and unresolvable rows; candidates and pinned rows are still processed.
 func TestReclaimOrphanedUploads_MixedPageClassification(t *testing.T) {
 	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
 		proto := reclaimTestProtocol(tb)
 		user := models.User{Email: "reclaim-mixed@example.com"}
 		require.NoError(tb, ctx.DB().Create(&user).Error)
 
-		// Resolved tombstone: zero pins, no storage record.
 		resolvedHash, err := mh.Sum([]byte("mixed-resolved"), mh.SHA2_256, -1)
 		require.NoError(tb, err)
 		resolved := &models.Upload{UserID: user.ID, Hash: resolvedHash, Protocol: reclaimProtoName, Size: 1}
@@ -855,7 +852,6 @@ func TestReclaimOrphanedUploads_MixedPageClassification(t *testing.T) {
 		require.NoError(tb, ctx.DB().Exec("UPDATE uploads SET deleted_at = ? WHERE id = ?",
 			time.Now().UTC().Add(-3*time.Hour), resolved.ID).Error)
 
-		// Deferred tombstone: zero pins, storage record not settled.
 		deferredHash, err := mh.Sum([]byte("mixed-deferred"), mh.SHA2_256, -1)
 		require.NoError(tb, err)
 		deferredUpload := &models.Upload{UserID: user.ID, Hash: deferredHash, Protocol: reclaimProtoName, Size: 5}
@@ -872,7 +868,6 @@ func TestReclaimOrphanedUploads_MixedPageClassification(t *testing.T) {
 		require.NoError(tb, ctx.DB().Exec("UPDATE uploads SET deleted_at = ? WHERE id = ?",
 			time.Now().UTC().Add(-2*time.Hour), deferredUpload.ID).Error)
 
-		// Candidate tombstone: zero pins, settled record — bytes deleted this run.
 		candHash := reclaimTestMultihash(tb)
 		candKey := proto.EncodeFileName(core.NewStorageHashFromMultihash(candHash, 0, nil))
 		cand := &models.Upload{UserID: user.ID, Hash: candHash, Protocol: reclaimProtoName, Size: 17}
@@ -888,7 +883,6 @@ func TestReclaimOrphanedUploads_MixedPageClassification(t *testing.T) {
 		require.NoError(tb, ctx.DB().Exec("UPDATE uploads SET deleted_at = ? WHERE id = ?",
 			time.Now().UTC().Add(-time.Hour), cand.ID).Error)
 
-		// Pinned tombstone: active pin — restored, bytes untouched.
 		pinnedHash, err := mh.Sum([]byte("mixed-pinned"), mh.SHA2_256, -1)
 		require.NoError(tb, err)
 		pinned := &models.Upload{UserID: user.ID, Hash: pinnedHash, Protocol: reclaimProtoName, Size: 9}
@@ -906,7 +900,6 @@ func TestReclaimOrphanedUploads_MixedPageClassification(t *testing.T) {
 			time.Now().UTC(), pinned.ID).Error)
 		require.NoError(tb, ctx.DB().Create(&models.Pin{UploadID: pinned.ID, UserID: user.ID}).Error)
 
-		// Only the candidate may reach the renter daemon; any other delete call fails the test.
 		renter := coreTesting.GetMockRenterService(ctx)
 		var deleteCalls int
 		renter.On("DeleteObjectForUser", mock.Anything, user.ID, reclaimProtoName, candKey).
@@ -927,7 +920,6 @@ func TestReclaimOrphanedUploads_MixedPageClassification(t *testing.T) {
 		assert.Zero(tb, report.RestoreRefused, "no twin blocks the pinned row's restore")
 		assert.Equal(tb, 1, deleteCalls)
 
-		// Resolved, deferred, and candidate rows stay tombstoned; the pinned row is restored.
 		for _, id := range []uint{resolved.ID, deferredUpload.ID, cand.ID} {
 			var row models.Upload
 			require.NoError(tb, ctx.DB().Unscoped().First(&row, id).Error)

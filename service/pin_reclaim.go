@@ -200,12 +200,6 @@ func (p *PinServiceDefault) ReclaimOrphanedUploads(ctx context.Context) (Reclaim
 	// is a (deleted_at, id) keyset, not OFFSET: processing can clear deleted_at on scanned rows
 	// (pins appeared), which would shift an OFFSET window past still-pending tombstones.
 
-	// The window drains fully — capping scanned pages would reintroduce the starvation this
-	// drain eliminates, and rows are tombstoned rather than hard-deleted. Per-page bulk
-	// classification keeps scan cost off the per-row path: one grouped pin count and per-protocol
-	// record fetches decide which rows can be skipped. Only rows that can reach a byte deletion
-	// take per-row queries, and renter-daemon deletes stay capped because only real attempts
-	// increment them.
 	windowStart := time.Now().Add(-reclaimRedriveWindow)
 	var after *models.Upload
 	for report.RedriveAttempted < reclaimRedriveBatchSize {
@@ -243,6 +237,8 @@ func (p *PinServiceDefault) ReclaimOrphanedUploads(ctx context.Context) (Reclaim
 				break
 			}
 			upload := &tombstoned[i]
+			// Skipped rows are not re-checked for new pins within this run: a pin appearing after
+			// the page's bulk count is restored on the next run, not this one.
 			if skip, ok := skips[upload.ID]; ok {
 				skip.log(p.Logger(), upload)
 				continue
@@ -595,9 +591,6 @@ func (p *PinServiceDefault) redriveTombstonedBytes(ctx context.Context, renter c
 	return p.deleteArtifactBytes(ctx, renter, upload, sproto, objectKey)
 }
 
-// redriveSkip is the reason a scanned tombstone needs no per-row queries in this run: its
-// storage record is already gone, not yet settled, or its key cannot be resolved. The main loop
-// logs skips in page order so message content matches the per-row path exactly.
 type redriveSkip struct {
 	kind      string
 	objectKey string
@@ -610,6 +603,7 @@ const (
 	skipDeferred     = "deferred"
 )
 
+// Log messages and fields mirror the per-row path verbatim; change both copies together.
 func (s redriveSkip) log(logger *core.Logger, upload *models.Upload) {
 	switch s.kind {
 	case skipUnresolvable:
@@ -630,14 +624,12 @@ func (s redriveSkip) log(logger *core.Logger, upload *models.Upload) {
 	}
 }
 
-// pinCountRow carries one grouped active-pin count from bulkActivePinCounts.
 type pinCountRow struct {
 	UploadID uint
 	Cnt      int64
 }
 
-// bulkActivePinCounts counts active pins for many uploads in one grouped query; uploads with no
-// active pin row are absent from the result (count zero).
+// Uploads with no active pin row are absent from the result (count zero).
 func (p *PinServiceDefault) bulkActivePinCounts(ctx context.Context, ids []uint) (map[uint]int64, error) {
 	counts := make(map[uint]int64, len(ids))
 	if len(ids) == 0 {
@@ -659,11 +651,7 @@ func (p *PinServiceDefault) bulkActivePinCounts(ctx context.Context, ids []uint)
 	return counts, nil
 }
 
-// classifyRedrivePage decides, for one scanned page, which tombstones can be skipped without
-// per-row queries: zero-pin rows whose record is gone (resolved), not settled (deferred), or with
-// an unresolvable key. Everything else takes the unchanged per-row path, which re-verifies pins
-// and the record at decision time — mutations keep point-in-time guarantees; candidates re-fetch
-// their record there (bounded by the attempt budget) to keep that path verbatim.
+// classifyRedrivePage decides which tombstones on a page can be skipped without per-row queries.
 func (p *PinServiceDefault) classifyRedrivePage(ctx context.Context, page []models.Upload) (map[uint]redriveSkip, error) {
 	ids := make([]uint, len(page))
 	for i := range page {
@@ -680,7 +668,7 @@ func (p *PinServiceDefault) classifyRedrivePage(ctx context.Context, page []mode
 	for i := range page {
 		upload := &page[i]
 		if pinCounts[upload.ID] > 0 {
-			continue // pinned rows take the per-row restore path
+			continue
 		}
 		_, objectKey, ok := p.resolveStorageKey(upload)
 		if !ok {
@@ -712,7 +700,7 @@ func (p *PinServiceDefault) classifyRedrivePage(ctx context.Context, page []mode
 		upload := &page[i]
 		objectKey, zeroPinned := keyOf[upload.ID]
 		if !zeroPinned {
-			continue // pinned and unresolvable rows are already settled or on the per-row path
+			continue
 		}
 		record, found := records[upload.Protocol][objectKey]
 		if !found {
@@ -722,7 +710,6 @@ func (p *PinServiceDefault) classifyRedrivePage(ctx context.Context, page []mode
 		if record.Status != models.RenterObjectStatusUploaded {
 			skips[upload.ID] = redriveSkip{kind: skipDeferred, objectKey: objectKey, status: string(record.Status)}
 		}
-		// Settled records fall through to the per-row path, which re-verifies and deletes.
 	}
 	return skips, nil
 }
