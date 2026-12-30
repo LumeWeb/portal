@@ -10,9 +10,9 @@ import (
 
 const EVENT_UPLOAD_RECLAIMED = "upload.reclaimed"
 
-// UploadReclaimedEvent signals that an upload's record and stored bytes were reclaimed
-// after nothing references the upload anymore. No code path in this repository
-// currently emits it.
+// UploadReclaimedEvent signals that an upload was tombstoned as reclaimed because nothing
+// references it anymore. It marks the reclaim decision; stored-byte deletion may complete
+// later via the redrive pass, so listeners must not assume the bytes are already gone.
 type UploadReclaimedEvent struct {
 	Ctx      context.Context
 	UploadID uint
