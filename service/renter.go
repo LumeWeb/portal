@@ -1471,6 +1471,61 @@ func (r *RenterService) ObjectStored(ctx context.Context, protocol string, objec
 	return stored, nil
 }
 
+// SpaceObjectExists reports whether (protocol, objectKey) is already pinned into userID's
+// space. Read-only: it resolves the ledger row to its Sia object ID and probes the member
+// handle; probe errors report absent so callers fall back to fetch or import.
+func (r *RenterService) SpaceObjectExists(ctx context.Context, userID uint, protocol string, objectKey []byte) (bool, error) {
+	ctx, span := core.TraceMethod(ctx, "RenterService.SpaceObjectExists")
+	defer span.End()
+	span.SetAttributes(
+		attribute.Int64("renter.userID", int64(userID)),
+		attribute.String("renter.protocol", protocol),
+		attribute.String("renter.objectKey", string(objectKey)),
+	)
+	if err := r.ensureSDK(); err != nil {
+		return false, err
+	}
+
+	siaObj, err := r.findSiaObject(ctx, protocol, string(objectKey))
+	if err != nil {
+		return false, fmt.Errorf("failed to look up renter_objects row: %w", err)
+	}
+	if siaObj == nil || siaObj.SiaObjectID == "" {
+		// No ledger row, or staged (not pinned anywhere yet): cannot be in a space.
+		return false, nil
+	}
+	idBytes, err := parseSiaObjectID(siaObj.SiaObjectID)
+	if err != nil {
+		return false, fmt.Errorf("invalid sia object id for %q: %w", string(objectKey), err)
+	}
+
+	space, err := r.findSpaceRow(ctx, userID, protocol) // never provisions
+	if err != nil {
+		return false, err
+	}
+	if space == nil {
+		return false, nil // user has no space for this protocol -> absent
+	}
+	seed, err := decodeSpaceSeed(space)
+	if err != nil {
+		return false, err
+	}
+	handle, err := r.sdk.SharedSpace(ctx, seed)
+	if err != nil {
+		return false, fmt.Errorf("failed to open space handle: %w", err)
+	}
+	if _, err := handle.Object(ctx, types.Hash256(idBytes)); err != nil {
+		r.Logger().Debug("space object probe miss",
+			zap.Uint("userID", userID),
+			zap.String("protocol", protocol),
+			zap.String("objectKey", string(objectKey)),
+			zap.Error(err),
+		)
+		return false, nil // not found, or probe error -> conservatively absent
+	}
+	return true, nil
+}
+
 // Stop shuts down the packing loop and waits for it to exit.
 func (r *RenterService) Stop() error {
 	indexd.StopPackingLoop(r.packingLoopCancel, r.packingLoopDone, r.Logger())
