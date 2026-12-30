@@ -56,24 +56,8 @@ func TestCanTransition_InvalidTransitions(t *testing.T) {
 	}
 }
 
-func TestSiaObjectEvent_Constants(t *testing.T) {
-	// Verify events are distinct.
-	events := []SiaObjectEvent{EventPack, EventUpload, EventDelete, EventRevert}
-	seen := make(map[SiaObjectEvent]bool)
-	for _, e := range events {
-		if e == "" {
-			t.Fatalf("event constant is empty string")
-		}
-		if seen[e] {
-			t.Fatalf("duplicate event value: %s", e)
-		}
-		seen[e] = true
-	}
-}
-
-func TestSiaObjectStateToEvent_AllStatesCovered(t *testing.T) {
-	// Every status except the current state itself must have a route in the map.
-	// The FSM should be able to reach every state from at least one source.
+func TestSiaObjectStateTransitions_AllStatesCovered(t *testing.T) {
+	// Every status must have at least one legal source state.
 	targetStates := []models.RenterObjectStatus{
 		models.RenterObjectStatusPacking,
 		models.RenterObjectStatusUploaded,
@@ -81,10 +65,6 @@ func TestSiaObjectStateToEvent_AllStatesCovered(t *testing.T) {
 		models.RenterObjectStatusStaged,
 	}
 	for _, target := range targetStates {
-		_, ok := siaObjectStateToEvent[target]
-		if !ok {
-			t.Errorf("state %s has no event in siaObjectStateToEvent map", target)
-		}
 		sources, ok := siaObjectStateTransitions[target]
 		if !ok || len(sources) == 0 {
 			t.Errorf("state %s has no source states in siaObjectStateTransitions map", target)

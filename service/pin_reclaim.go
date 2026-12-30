@@ -423,6 +423,9 @@ func (p *PinServiceDefault) deleteArtifactBytes(ctx context.Context, renter core
 	var record models.RenterObject
 	var otherOwners int64
 	var recordMissing, ownerCheckFailed bool
+	// The guard reads run as autocommit statements grouped by retry, not one snapshot; the byte
+	// delete happens after this block anyway, so final safety is the renter's FSM CAS, not read
+	// consistency here.
 	err := db.RetryableComponentLock(p, func(tx *gorm.DB) *gorm.DB {
 		// Reset per attempt: RetryOnLock may re-run the callback after a lock error.
 		recordMissing, ownerCheckFailed = false, false
