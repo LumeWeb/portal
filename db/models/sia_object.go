@@ -29,8 +29,10 @@ const (
 )
 
 // RenterObject records sealed data and upload state for one (protocol, object_key).
-// CAS on Status keeps the packing loop and DeleteObject from racing. It owns no
-// content: ownership is a renter_spaces row plus the object's presence in that space.
+// CAS on Status keeps the packing loop and DeleteObject from racing. The row is the canonical
+// content record: deletes that carry content provenance keep it alive while any reference
+// remains (an active pin in the portal database, or any upload row under the same key) and
+// remove it only at zero references; deletes without provenance remove the row outright.
 type RenterObject struct {
 	gorm.Model
 	Protocol    string `gorm:"uniqueIndex:idx_renter_object_key"`

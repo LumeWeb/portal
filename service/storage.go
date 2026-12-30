@@ -452,7 +452,7 @@ func (s StorageServiceDefault) DeleteObject(ctx context.Context, protocol core.S
 	defer span.End()
 
 	return core.MetricTrack(storageMetrics.DeleteDuration, storageMetrics.DeleteErrors, func() error {
-		return s.renter.DeleteObject(ctx, protocol.Name(), protocol.EncodeFileName(objectHash))
+		return deleteWithProvenance(ctx, s.renter, 0, protocol.Name(), protocol.EncodeFileName(objectHash), objectHash.Multihash())
 	})
 }
 
@@ -462,6 +462,8 @@ func (s StorageServiceDefault) DeleteObjectProof(ctx context.Context, protocol c
 	defer span.End()
 
 	return core.MetricTrack(storageMetrics.DeleteDuration, storageMetrics.DeleteErrors, func() error {
+		// Proof keys are not the artifact uploads and pins reference, so the content-hash guard
+		// does not apply to them; delete the proof object directly.
 		return s.renter.DeleteObject(ctx, protocol.Name(), s.getProofPath(protocol, objectHash))
 	})
 }
@@ -492,7 +494,7 @@ func (s StorageServiceDefault) DeleteObjectForUser(ctx context.Context, userID u
 	}
 
 	return core.MetricTrack(storageMetrics.DeleteDuration, storageMetrics.DeleteErrors, func() error {
-		return s.renter.DeleteObjectForUser(ctx, userID, protocol.Name(), protocol.EncodeFileName(hash))
+		return deleteWithProvenance(ctx, s.renter, userID, protocol.Name(), protocol.EncodeFileName(hash), hash.Multihash())
 	})
 }
 
