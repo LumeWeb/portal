@@ -16,7 +16,7 @@ require (
 	github.com/casbin/gorm-adapter/v3 v3.41.0
 	github.com/dchest/uniuri v1.2.0
 	github.com/docker/go-units v0.5.0
-	github.com/eventials/go-tus v0.0.0-20250612203642-7827b129cd4c
+	github.com/eventials/go-tus v0.0.0-20261207165416-873df3110e17
 	github.com/fatih/structs v1.1.0
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/gabriel-vasile/mimetype v1.4.15
