@@ -284,3 +284,10 @@ func (h *MockRenterService) ObjectStored(_ context.Context, protocol string, obj
 func (h *MockRenterService) ImportObjectToSpace(_ context.Context, _ uint, _ string, _ []byte) error {
 	return fmt.Errorf("ImportObjectToSpace is not implemented on the mock RenterService")
 }
+
+// SpaceObjectExists mocks the SpaceObjectExists method. The mock has no
+// shared-space backing, so it reports unimplemented; tests that need space
+// behavior use the real RenterService with a mocked indexd.SDK instead.
+func (h *MockRenterService) SpaceObjectExists(_ context.Context, _ uint, _ string, _ []byte) (bool, error) {
+	return false, fmt.Errorf("SpaceObjectExists is not implemented on the mock RenterService")
+}

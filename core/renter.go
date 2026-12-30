@@ -112,6 +112,10 @@ type RenterService interface {
 	// ObjectStored reports whether an importable sealed record exists for
 	// (protocol, objectKey); true exactly when ImportObjectToSpace would proceed.
 	ObjectStored(ctx context.Context, protocol string, objectKey []byte) (bool, error)
+	// SpaceObjectExists reports whether (protocol, objectKey) is already pinned into userID's
+	// space. Read-only; never provisions or pins. Missing/staged rows, no space for the protocol,
+	// absent objects, and probe errors report false (logged); infrastructure failures surface.
+	SpaceObjectExists(ctx context.Context, userID uint, protocol string, objectKey []byte) (bool, error)
 	SlabSize(ctx context.Context) (uint64, error)
 	SharedObject(ctx context.Context, bucket string, fileName string) (*SharedObject, *models.RenterObject, error)
 
