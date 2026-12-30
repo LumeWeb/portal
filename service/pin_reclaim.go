@@ -340,16 +340,6 @@ func (p *PinServiceDefault) reclaimOrphan(ctx context.Context, renter core.Rente
 		return true, false, nil
 	}
 
-	// Observability only: fired exactly once per reclaimed upload because the CAS above is
-	// winner-takes-all and rows refused above never reach this point. No listeners are
-	// required in-repo.
-	if ferr := core.Fire(p.Context(), event.EVENT_UPLOAD_RECLAIMED,
-		event.NewUploadReclaimedEvent(ctx, upload.ID, upload.Protocol, upload.Hash)); ferr != nil {
-		logger.Error("failed to fire upload.reclaimed event",
-			zap.Uint("upload_id", upload.ID),
-			zap.Error(ferr))
-	}
-
 	_, deleted, err := p.deleteArtifactBytes(ctx, renter, upload, sproto, objectKey)
 	if err != nil {
 		return true, false, err
@@ -497,6 +487,16 @@ func (p *PinServiceDefault) deleteArtifactBytes(ctx context.Context, renter core
 
 	if err := renter.DeleteObjectForUser(ctx, upload.UserID, sproto.Name(), objectKey); err != nil {
 		return true, false, fmt.Errorf("failed to delete stored bytes for upload %d: %w", upload.ID, err)
+	}
+
+	// Observability only: fired once the renter delete succeeds, so listeners may treat the CID
+	// as reclaimed. Preserved or deferred rows never reach this point, and the record row is gone
+	// before backing bytes, so a later pass finds no record and cannot re-fire.
+	if ferr := core.Fire(p.Context(), event.EVENT_UPLOAD_RECLAIMED,
+		event.NewUploadReclaimedEvent(ctx, upload.ID, upload.Protocol, upload.Hash)); ferr != nil {
+		logger.Error("failed to fire upload.reclaimed event",
+			zap.Uint("upload_id", upload.ID),
+			zap.Error(ferr))
 	}
 
 	logger.Info("reclaimed orphan upload storage",

@@ -10,9 +10,9 @@ import (
 
 const EVENT_UPLOAD_RECLAIMED = "upload.reclaimed"
 
-// UploadReclaimedEvent signals that an upload was tombstoned as reclaimed because nothing
-// references it anymore. It marks the reclaim decision; stored-byte deletion may complete
-// later via the redrive pass, so listeners must not assume the bytes are already gone.
+// UploadReclaimedEvent signals that an upload was tombstoned as reclaimed and the renter
+// delete succeeded: its storage record is gone and no other upload references the content.
+// Listeners may treat the CID as reclaimed, e.g. clearing dedup metadata so a re-pin re-stores.
 type UploadReclaimedEvent struct {
 	Ctx      context.Context
 	UploadID uint
