@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/samber/lo"
 	"go.lumeweb.com/portal/core"
 	"go.lumeweb.com/portal/db"
 	"go.lumeweb.com/portal/db/models"
@@ -655,42 +656,18 @@ func (p *PinServiceDefault) probeAbandonedTombstones(ctx context.Context, window
 			break
 		}
 
-		ids := make([]uint, len(old))
-		for i := range old {
-			ids[i] = old[i].ID
-		}
-		pinCounts, err := p.bulkActivePinCounts(ctx, ids)
-		if err != nil {
-			return err
-		}
-
-		fetch := make(map[string][]string, len(old))
-		keyOf := make(map[uint]string, len(old))
-		for i := range old {
-			upload := &old[i]
-			if pinCounts[upload.ID] > 0 {
-				continue // a live pin legitimately holds these bytes
-			}
-			_, objectKey, ok := p.resolveStorageKey(upload)
-			if !ok {
-				continue
-			}
-			keyOf[upload.ID] = objectKey
-			fetch[upload.Protocol] = append(fetch[upload.Protocol], objectKey)
-		}
-
-		records, err := p.bulkStorageRecords(ctx, fetch)
+		scan, err := p.scanZeroPinPage(ctx, old)
 		if err != nil {
 			return err
 		}
 
 		for i := range old {
 			upload := &old[i]
-			objectKey, ok := keyOf[upload.ID]
+			objectKey, ok := scan.keyOf[upload.ID]
 			if !ok {
 				continue
 			}
-			record, found := records[upload.Protocol][objectKey]
+			record, found := scan.records[upload.Protocol][objectKey]
 			if !found {
 				continue
 			}
@@ -753,9 +730,8 @@ type pinCountRow struct {
 
 // Uploads with no active pin row are absent from the result (count zero).
 func (p *PinServiceDefault) bulkActivePinCounts(ctx context.Context, ids []uint) (map[uint]int64, error) {
-	counts := make(map[uint]int64, len(ids))
 	if len(ids) == 0 {
-		return counts, nil
+		return map[uint]int64{}, nil
 	}
 	var rows []pinCountRow
 	if err := db.RetryableComponentLock(p, func(tx *gorm.DB) *gorm.DB {
@@ -767,10 +743,7 @@ func (p *PinServiceDefault) bulkActivePinCounts(ctx context.Context, ids []uint)
 	}); err != nil {
 		return nil, fmt.Errorf("failed to bulk-count active pins: %w", err)
 	}
-	for _, row := range rows {
-		counts[row.UploadID] = row.Cnt
-	}
-	return counts, nil
+	return lo.SliceToMap(rows, func(row pinCountRow) (uint, int64) { return row.UploadID, row.Cnt }), nil
 }
 
 // bulkStorageRecords fetches one query per protocol for its key list. Keys with no row are
@@ -786,37 +759,38 @@ func (p *PinServiceDefault) bulkStorageRecords(ctx context.Context, fetch map[st
 		}); err != nil {
 			return nil, fmt.Errorf("failed to bulk-fetch storage records for protocol %q: %w", protocol, err)
 		}
-		byKey := make(map[string]models.RenterObject, len(found))
-		for _, record := range found {
-			byKey[record.ObjectKey] = record
-		}
-		records[protocol] = byKey
+		records[protocol] = lo.KeyBy(found, func(record models.RenterObject) string { return record.ObjectKey })
 	}
 	return records, nil
 }
 
-// classifyRedrivePage decides which tombstones on a page can be skipped without per-row queries.
-func (p *PinServiceDefault) classifyRedrivePage(ctx context.Context, page []models.Upload) (map[uint]redriveSkip, error) {
-	ids := make([]uint, len(page))
-	for i := range page {
-		ids[i] = page[i].ID
-	}
+// zeroPinScan is one page's zero-pin view: active pin counts per upload, resolved object keys
+// for the zero-pin uploads, and the renter records those keys resolve to.
+type zeroPinScan struct {
+	pinCounts map[uint]int64
+	keyOf     map[uint]string
+	records   map[string]map[string]models.RenterObject
+}
+
+// scanZeroPinPage resolves which uploads on a page have no active pins anywhere and fetches the
+// renter records for their object keys. Rows with live pins or unresolvable storage keys are
+// absent from keyOf; callers decide what each absence means.
+func (p *PinServiceDefault) scanZeroPinPage(ctx context.Context, page []models.Upload) (zeroPinScan, error) {
+	ids := lo.Map(page, func(u models.Upload, _ int) uint { return u.ID })
 	pinCounts, err := p.bulkActivePinCounts(ctx, ids)
 	if err != nil {
-		return nil, err
+		return zeroPinScan{}, err
 	}
 
-	skips := make(map[uint]redriveSkip, len(page))
 	keyOf := make(map[uint]string, len(page))
-	fetch := make(map[string][]string)
+	fetch := make(map[string][]string, len(page))
 	for i := range page {
 		upload := &page[i]
 		if pinCounts[upload.ID] > 0 {
-			continue
+			continue // a live pin legitimately holds these bytes
 		}
 		_, objectKey, ok := p.resolveStorageKey(upload)
 		if !ok {
-			skips[upload.ID] = redriveSkip{kind: skipUnresolvable}
 			continue
 		}
 		keyOf[upload.ID] = objectKey
@@ -825,16 +799,30 @@ func (p *PinServiceDefault) classifyRedrivePage(ctx context.Context, page []mode
 
 	records, err := p.bulkStorageRecords(ctx, fetch)
 	if err != nil {
+		return zeroPinScan{}, err
+	}
+	return zeroPinScan{pinCounts: pinCounts, keyOf: keyOf, records: records}, nil
+}
+
+// classifyRedrivePage decides which tombstones on a page can be skipped without per-row queries.
+func (p *PinServiceDefault) classifyRedrivePage(ctx context.Context, page []models.Upload) (map[uint]redriveSkip, error) {
+	scan, err := p.scanZeroPinPage(ctx, page)
+	if err != nil {
 		return nil, err
 	}
 
+	skips := make(map[uint]redriveSkip, len(page))
 	for i := range page {
 		upload := &page[i]
-		objectKey, zeroPinned := keyOf[upload.ID]
-		if !zeroPinned {
+		if scan.pinCounts[upload.ID] > 0 {
+			continue // redrive re-checks pins per row; a pinned row is never skipped
+		}
+		objectKey, hasKey := scan.keyOf[upload.ID]
+		if !hasKey {
+			skips[upload.ID] = redriveSkip{kind: skipUnresolvable}
 			continue
 		}
-		record, found := records[upload.Protocol][objectKey]
+		record, found := scan.records[upload.Protocol][objectKey]
 		if !found {
 			skips[upload.ID] = redriveSkip{kind: skipResolved, objectKey: objectKey}
 			continue
