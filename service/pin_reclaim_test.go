@@ -836,3 +836,97 @@ func TestReclaimOrphanedUploads_TombstonedPinnedSharerProtectsBytes(t *testing.T
 		assert.EqualValues(tb, 1, records, "the storage record must survive")
 	}, reclaimPinOpts()...)
 }
+
+// TestReclaimOrphanedUploads_MixedPageClassification pins that bulk classification skips only
+// resolved and deferred rows; candidates and pinned rows are still processed.
+func TestReclaimOrphanedUploads_MixedPageClassification(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		proto := reclaimTestProtocol(tb)
+		user := models.User{Email: "reclaim-mixed@example.com"}
+		require.NoError(tb, ctx.DB().Create(&user).Error)
+
+		resolvedHash, err := mh.Sum([]byte("mixed-resolved"), mh.SHA2_256, -1)
+		require.NoError(tb, err)
+		resolved := &models.Upload{UserID: user.ID, Hash: resolvedHash, Protocol: reclaimProtoName, Size: 1}
+		require.NoError(tb, ctx.DB().Create(resolved).Error)
+		require.NoError(tb, ctx.DB().Exec("UPDATE uploads SET deleted_at = ? WHERE id = ?",
+			time.Now().UTC().Add(-3*time.Hour), resolved.ID).Error)
+
+		deferredHash, err := mh.Sum([]byte("mixed-deferred"), mh.SHA2_256, -1)
+		require.NoError(tb, err)
+		deferredUpload := &models.Upload{UserID: user.ID, Hash: deferredHash, Protocol: reclaimProtoName, Size: 5}
+		require.NoError(tb, ctx.DB().Create(deferredUpload).Error)
+		deferredKey := proto.EncodeFileName(core.NewStorageHashFromMultihash(deferredHash, 0, nil))
+		require.NoError(tb, ctx.DB().Create(&models.RenterObject{
+			Protocol:    reclaimProtoName,
+			Bucket:      reclaimProtoName,
+			ObjectKey:   deferredKey,
+			SiaObjectID: strings.Repeat("cd", 32),
+			Size:        5,
+			Status:      models.RenterObjectStatusPacking,
+		}).Error)
+		require.NoError(tb, ctx.DB().Exec("UPDATE uploads SET deleted_at = ? WHERE id = ?",
+			time.Now().UTC().Add(-2*time.Hour), deferredUpload.ID).Error)
+
+		candHash := reclaimTestMultihash(tb)
+		candKey := proto.EncodeFileName(core.NewStorageHashFromMultihash(candHash, 0, nil))
+		cand := &models.Upload{UserID: user.ID, Hash: candHash, Protocol: reclaimProtoName, Size: 17}
+		require.NoError(tb, ctx.DB().Create(cand).Error)
+		require.NoError(tb, ctx.DB().Create(&models.RenterObject{
+			Protocol:    reclaimProtoName,
+			Bucket:      reclaimProtoName,
+			ObjectKey:   candKey,
+			SiaObjectID: strings.Repeat("ef", 32),
+			Size:        17,
+			Status:      models.RenterObjectStatusUploaded,
+		}).Error)
+		require.NoError(tb, ctx.DB().Exec("UPDATE uploads SET deleted_at = ? WHERE id = ?",
+			time.Now().UTC().Add(-time.Hour), cand.ID).Error)
+
+		pinnedHash, err := mh.Sum([]byte("mixed-pinned"), mh.SHA2_256, -1)
+		require.NoError(tb, err)
+		pinned := &models.Upload{UserID: user.ID, Hash: pinnedHash, Protocol: reclaimProtoName, Size: 9}
+		require.NoError(tb, ctx.DB().Create(pinned).Error)
+		pinnedKey := proto.EncodeFileName(core.NewStorageHashFromMultihash(pinnedHash, 0, nil))
+		require.NoError(tb, ctx.DB().Create(&models.RenterObject{
+			Protocol:    reclaimProtoName,
+			Bucket:      reclaimProtoName,
+			ObjectKey:   pinnedKey,
+			SiaObjectID: strings.Repeat("ab", 32),
+			Size:        9,
+			Status:      models.RenterObjectStatusUploaded,
+		}).Error)
+		require.NoError(tb, ctx.DB().Exec("UPDATE uploads SET deleted_at = ? WHERE id = ?",
+			time.Now().UTC(), pinned.ID).Error)
+		require.NoError(tb, ctx.DB().Create(&models.Pin{UploadID: pinned.ID, UserID: user.ID}).Error)
+
+		renter := coreTesting.GetMockRenterService(ctx)
+		var deleteCalls int
+		renter.On("DeleteObjectForUser", mock.Anything, user.ID, reclaimProtoName, candKey).
+			Return(func(_ context.Context, _ uint, protocol, key string) error {
+				deleteCalls++
+				require.NoError(tb, ctx.DB().Unscoped().
+					Where("protocol = ? AND object_key = ?", protocol, key).
+					Delete(&models.RenterObject{}).Error)
+				return nil
+			}).Maybe()
+
+		pin := reclaimPinService(tb, ctx)
+		report, err := pin.ReclaimOrphanedUploads(context.Background())
+		require.NoError(tb, err)
+		assert.Zero(tb, report.OrphansScanned, "pass 1 finds no active zero-pin uploads")
+		assert.Equal(tb, 1, report.RedriveAttempted, "only the candidate consumes budget")
+		assert.Equal(tb, 1, report.BytesDeleted)
+		assert.Zero(tb, report.RestoreRefused, "no twin blocks the pinned row's restore")
+		assert.Equal(tb, 1, deleteCalls)
+
+		for _, id := range []uint{resolved.ID, deferredUpload.ID, cand.ID} {
+			var row models.Upload
+			require.NoError(tb, ctx.DB().Unscoped().First(&row, id).Error)
+			assert.False(tb, row.DeletedAt.Time.IsZero(), "upload %d must stay tombstoned", id)
+		}
+		var pinnedRow models.Upload
+		require.NoError(tb, ctx.DB().First(&pinnedRow, pinned.ID).Error)
+		assert.True(tb, pinnedRow.DeletedAt.Time.IsZero(), "the pinned row must be restored to visible")
+	}, reclaimPinOpts()...)
+}

@@ -200,9 +200,6 @@ func (p *PinServiceDefault) ReclaimOrphanedUploads(ctx context.Context) (Reclaim
 	// is a (deleted_at, id) keyset, not OFFSET: processing can clear deleted_at on scanned rows
 	// (pins appeared), which would shift an OFFSET window past still-pending tombstones.
 
-	// Scan cost grows with tombstone volume inside the window by design: capping scans would
-	// reintroduce the starvation this drain eliminates, and rows are tombstoned rather than
-	// hard-deleted. Renter-daemon deletes stay capped because only real attempts increment them.
 	windowStart := time.Now().Add(-reclaimRedriveWindow)
 	var after *models.Upload
 	for report.RedriveAttempted < reclaimRedriveBatchSize {
@@ -228,11 +225,24 @@ func (p *PinServiceDefault) ReclaimOrphanedUploads(ctx context.Context) (Reclaim
 			break
 		}
 
+		skips, err := p.classifyRedrivePage(ctx, tombstoned)
+		if err != nil {
+			return report, errors.Join(
+				fmt.Errorf("failed to classify redrive page: %w", err),
+				errors.Join(failures...))
+		}
+
 		for i := range tombstoned {
 			if report.RedriveAttempted >= reclaimRedriveBatchSize {
 				break
 			}
 			upload := &tombstoned[i]
+			// Skipped rows are not re-checked for new pins within this run: a pin appearing after
+			// the page's bulk count is restored on the next run, not this one.
+			if skip, ok := skips[upload.ID]; ok {
+				skip.log(p.Logger(), upload)
+				continue
+			}
 			attempted, deleted, ferr := p.redriveTombstonedBytes(ctx, renter, upload, &report)
 			if deleted {
 				report.BytesDeleted++
@@ -579,4 +589,127 @@ func (p *PinServiceDefault) redriveTombstonedBytes(ctx context.Context, renter c
 	}
 
 	return p.deleteArtifactBytes(ctx, renter, upload, sproto, objectKey)
+}
+
+type redriveSkip struct {
+	kind      string
+	objectKey string
+	status    string
+}
+
+const (
+	skipUnresolvable = "unresolvable"
+	skipResolved     = "resolved"
+	skipDeferred     = "deferred"
+)
+
+// Log messages and fields mirror the per-row path verbatim; change both copies together.
+func (s redriveSkip) log(logger *core.Logger, upload *models.Upload) {
+	switch s.kind {
+	case skipUnresolvable:
+		logger.Debug("tombstoned upload has unresolvable storage key; skipping redrive",
+			zap.Uint("upload_id", upload.ID),
+			zap.String("protocol", upload.Protocol))
+	case skipResolved:
+		logger.Debug("no storage record for orphan upload; nothing stored to reclaim",
+			zap.Uint("upload_id", upload.ID),
+			zap.String("protocol", upload.Protocol),
+			zap.String("object_key", s.objectKey))
+	case skipDeferred:
+		logger.Warn("storage record not settled; deferring byte deletion to a later run",
+			zap.Uint("upload_id", upload.ID),
+			zap.String("protocol", upload.Protocol),
+			zap.String("object_key", s.objectKey),
+			zap.String("status", s.status))
+	}
+}
+
+type pinCountRow struct {
+	UploadID uint
+	Cnt      int64
+}
+
+// Uploads with no active pin row are absent from the result (count zero).
+func (p *PinServiceDefault) bulkActivePinCounts(ctx context.Context, ids []uint) (map[uint]int64, error) {
+	counts := make(map[uint]int64, len(ids))
+	if len(ids) == 0 {
+		return counts, nil
+	}
+	var rows []pinCountRow
+	if err := db.RetryableComponentLock(p, func(tx *gorm.DB) *gorm.DB {
+		return tx.WithContext(ctx).Model(&models.Pin{}).
+			Select("upload_id, COUNT(*) AS cnt").
+			Where("upload_id IN ? AND deleted_at IS NULL", ids).
+			Group("upload_id").
+			Scan(&rows)
+	}); err != nil {
+		return nil, fmt.Errorf("failed to bulk-count active pins: %w", err)
+	}
+	for _, row := range rows {
+		counts[row.UploadID] = row.Cnt
+	}
+	return counts, nil
+}
+
+// classifyRedrivePage decides which tombstones on a page can be skipped without per-row queries.
+func (p *PinServiceDefault) classifyRedrivePage(ctx context.Context, page []models.Upload) (map[uint]redriveSkip, error) {
+	ids := make([]uint, len(page))
+	for i := range page {
+		ids[i] = page[i].ID
+	}
+	pinCounts, err := p.bulkActivePinCounts(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+
+	skips := make(map[uint]redriveSkip, len(page))
+	keyOf := make(map[uint]string, len(page))
+	fetch := make(map[string][]string)
+	for i := range page {
+		upload := &page[i]
+		if pinCounts[upload.ID] > 0 {
+			continue
+		}
+		_, objectKey, ok := p.resolveStorageKey(upload)
+		if !ok {
+			skips[upload.ID] = redriveSkip{kind: skipUnresolvable}
+			continue
+		}
+		keyOf[upload.ID] = objectKey
+		fetch[upload.Protocol] = append(fetch[upload.Protocol], objectKey)
+	}
+
+	records := make(map[string]map[string]models.RenterObject, len(fetch))
+	for protocol, keys := range fetch {
+		var found []models.RenterObject
+		if err := db.RetryableComponentLock(p, func(tx *gorm.DB) *gorm.DB {
+			return tx.WithContext(ctx).
+				Where("protocol = ? AND object_key IN ?", protocol, keys).
+				Find(&found)
+		}); err != nil {
+			return nil, fmt.Errorf("failed to bulk-fetch storage records for protocol %q: %w", protocol, err)
+		}
+		byKey := make(map[string]models.RenterObject, len(found))
+		for _, record := range found {
+			byKey[record.ObjectKey] = record
+		}
+		records[protocol] = byKey
+	}
+
+	for i := range page {
+		upload := &page[i]
+		objectKey, zeroPinned := keyOf[upload.ID]
+		if !zeroPinned {
+			continue
+		}
+		record, found := records[upload.Protocol][objectKey]
+		if !found {
+			skips[upload.ID] = redriveSkip{kind: skipResolved, objectKey: objectKey}
+			continue
+		}
+		if record.Status != models.RenterObjectStatusUploaded {
+			skips[upload.ID] = redriveSkip{kind: skipDeferred, objectKey: objectKey, status: string(record.Status)}
+		}
+	}
+	return skips, nil
 }
