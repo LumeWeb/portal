@@ -13,7 +13,6 @@ import (
 	"go.lumeweb.com/portal/db"
 	"go.lumeweb.com/portal/db/models"
 	"go.lumeweb.com/portal/db/models/data_models"
-	pevent "go.lumeweb.com/portal/event"
 	pinMetrics "go.lumeweb.com/portal/service/internal/pin"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
@@ -419,7 +418,8 @@ func (p *PinServiceDefault) GetPin(ctx context.Context, id uint) (*models.Pin, e
 	)
 }
 
-// DeletePin deletes a pin by ID
+// DeletePin deletes a pin by ID. Unpinning only drops references: it never deletes
+// the shared upload row or its stored bytes, regardless of how many pins remain.
 func (p *PinServiceDefault) DeletePin(ctx context.Context, id uint) error {
 	ctx, span := core.TraceMethod(ctx, "PinServiceDefault.DeletePin")
 	defer span.End()
@@ -452,99 +452,10 @@ func (p *PinServiceDefault) DeletePin(ctx context.Context, id uint) error {
 				return err
 			}
 
-			// Reference-aware reclaim: if this was the last pin for the upload,
-			// delete the upload record and its artifact. No-op when pins remain.
-			if err = p.ReleaseUpload(ctx, pinRecord.UploadID); err != nil {
-				return err
-			}
-
 			pinMetrics.PinsDeleted.WithLabelValues(pinMetrics.LabelOpDelete).Inc()
 			return nil
 		},
 	)
-}
-
-// ReleaseUpload performs reference-aware reclaim: one transaction counts the remaining pins
-// and soft-deletes the upload row only at zero; artifact deletion (DeleteObject) and the
-// reclaim event run post-commit and are best-effort.
-func (p *PinServiceDefault) ReleaseUpload(ctx context.Context, uploadID uint) error {
-	ctx, span := core.TraceMethod(ctx, "PinServiceDefault.ReleaseUpload")
-	defer span.End()
-
-	var upload models.Upload
-	var notFound, stillReferenced bool
-
-	if err := db.RetryableComponentTransaction(p, ctx, func(tx *gorm.DB) *gorm.DB {
-		if err := tx.First(&upload, uploadID).Error; err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				// Already reclaimed (concurrent release or unknown upload): no-op.
-				notFound = true
-			} else {
-				_ = tx.AddError(err)
-			}
-			return tx
-		}
-
-		var pinCount int64
-		if err := tx.Model(&models.Pin{}).Where("upload_id = ?", uploadID).Count(&pinCount).Error; err != nil {
-			_ = tx.AddError(err)
-			return tx
-		}
-		if pinCount > 0 {
-			// Still referenced: the artifact and upload row must survive.
-			stillReferenced = true
-			return tx
-		}
-
-		// RowsAffected guards concurrent last-unpins: only the winner of the
-		// race actually deletes the row; a loser sees zero affected rows and
-		// skips artifact deletion and event emission.
-		res := tx.Delete(&upload)
-		if res.Error != nil {
-			_ = tx.AddError(res.Error)
-			return tx
-		}
-		if res.RowsAffected == 0 {
-			notFound = true
-		}
-		return tx
-	}); err != nil {
-		return err
-	}
-
-	if notFound || stillReferenced {
-		return nil
-	}
-
-	sproto := core.GetProtocol(upload.Protocol)
-	storageProto, isStorage := sproto.(core.StorageProtocol)
-
-	// NewStorageHashFromMultihash returns nil for undecodable hashes; such rows
-	// cannot be resolved by (protocol, hash) and their artifact is left alone.
-	storageHash := core.NewStorageHashFromMultihash(upload.Hash, upload.CIDType, nil)
-	if storageHash == nil {
-		p.Logger().Warn("upload hash is not a valid multihash; artifact not reclaimed",
-			zap.String("protocol", upload.Protocol), zap.Uint("upload_id", upload.ID))
-	} else if !isStorage {
-		p.Logger().Warn("protocol does not implement core.StorageProtocol; artifact not reclaimed",
-			zap.String("protocol", upload.Protocol), zap.Uint("upload_id", upload.ID))
-	} else {
-		renter := core.GetServiceOptional[core.RenterService](p.Context(), core.RENTER_SERVICE)
-		if renter == nil {
-			p.Logger().Warn("renter service unavailable; artifact not reclaimed",
-				zap.String("protocol", upload.Protocol), zap.Uint("upload_id", upload.ID))
-		} else if err := renter.DeleteObjectForUser(ctx, upload.UserID, storageProto.Name(), storageProto.EncodeFileName(storageHash)); err != nil {
-			p.Logger().Error("failed to reclaim artifact",
-				zap.String("protocol", upload.Protocol), zap.Uint("upload_id", upload.ID), zap.Error(err))
-		}
-	}
-
-	if err := core.Fire(p.Context(), pevent.EVENT_UPLOAD_RECLAIMED,
-		pevent.NewUploadReclaimedEvent(ctx, upload.ID, upload.Protocol, upload.Hash)); err != nil {
-		p.Logger().Error("failed to fire upload reclaimed event", zap.Uint("upload_id", upload.ID), zap.Error(err))
-	}
-
-	return nil
 }
 
 func (p *PinServiceDefault) QueryPin(ctx context.Context, query interface{}, filter core.PinFilter) (*models.Pin, error) {
