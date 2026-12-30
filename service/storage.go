@@ -452,7 +452,7 @@ func (s StorageServiceDefault) DeleteObject(ctx context.Context, protocol core.S
 	defer span.End()
 
 	return core.MetricTrack(storageMetrics.DeleteDuration, storageMetrics.DeleteErrors, func() error {
-		return s.renter.DeleteObject(ctx, protocol.Name(), protocol.EncodeFileName(objectHash))
+		return deleteWithProvenance(ctx, s.renter, 0, protocol.Name(), protocol.EncodeFileName(objectHash), objectHash.Multihash())
 	})
 }
 
@@ -462,7 +462,9 @@ func (s StorageServiceDefault) DeleteObjectProof(ctx context.Context, protocol c
 	defer span.End()
 
 	return core.MetricTrack(storageMetrics.DeleteDuration, storageMetrics.DeleteErrors, func() error {
-		return s.renter.DeleteObject(ctx, protocol.Name(), s.getProofPath(protocol, objectHash))
+		// Provenance is the underlying content hash; proof-key rows carry sealed proof bytes and
+		// cannot resolve proof-upload provenance from this entry point.
+		return deleteWithProvenance(ctx, s.renter, 0, protocol.Name(), s.getProofPath(protocol, objectHash), objectHash.Multihash())
 	})
 }
 
@@ -492,7 +494,7 @@ func (s StorageServiceDefault) DeleteObjectForUser(ctx context.Context, userID u
 	}
 
 	return core.MetricTrack(storageMetrics.DeleteDuration, storageMetrics.DeleteErrors, func() error {
-		return s.renter.DeleteObjectForUser(ctx, userID, protocol.Name(), protocol.EncodeFileName(hash))
+		return deleteWithProvenance(ctx, s.renter, userID, protocol.Name(), protocol.EncodeFileName(hash), hash.Multihash())
 	})
 }
 

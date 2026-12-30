@@ -413,15 +413,16 @@ func (p *PinServiceDefault) tombstoneOrphanCAS(ctx context.Context, uploadID uin
 
 // deleteArtifactBytes verifies the global storage record before the irreversible byte delete,
 // then routes it through the renter service; true means a deletion was performed. A missing
-// record leaves nothing portal-side to reclaim — though the renter deletes its record before
-// backing bytes and only warns on failure, so redrive cannot re-surface those leaks. An
-// unsettled record defers to a later pass rather than racing in-flight work. The delete is
-// idempotent: renter.go treats missing as already-deleted, CAS-transitions to deleting, hard-deletes.
+// record leaves nothing portal-side to reclaim. The renter removes the stored copy first and
+// warns on backing failure, then hard-deletes the record, so a row whose delete failed stays
+// re-surfacable by redrive. An unsettled record defers to a later pass rather than racing
+// in-flight work. The delete is idempotent: renter.go treats missing as already-deleted,
+// CAS-transitions to deleting, hard-deletes.
 func (p *PinServiceDefault) deleteArtifactBytes(ctx context.Context, renter core.RenterService, upload *models.Upload, sproto core.StorageProtocol, objectKey string) (bool, bool, error) {
 	logger := p.Logger()
 
 	var record models.RenterObject
-	var otherOwners int64
+	var contentRefs int64
 	var recordMissing, ownerCheckFailed bool
 	// The guard reads run as autocommit statements grouped by retry, not one snapshot; the byte
 	// delete happens after this block anyway, so final safety is the renter's FSM CAS, not read
@@ -449,13 +450,13 @@ func (p *PinServiceDefault) deleteArtifactBytes(ctx context.Context, renter core
 		// tombstoned sharer with an active pin keeps its content alive until that pin is released.
 		// The check sits immediately before the delete to keep the race window small. It cannot be
 		// made airtight without coordinating with the renter store path, which is out of scope here.
-		if cerr := txn.Model(&models.Upload{}).Unscoped().
-			Where("protocol = ? AND hash = ? AND id <> ?", upload.Protocol, upload.Hash, upload.ID).
-			Where("(deleted_at IS NULL OR EXISTS (SELECT 1 FROM pins p " +
-				"WHERE p.upload_id = uploads.id AND p.deleted_at IS NULL))").
-			Count(&otherOwners).Error; cerr != nil {
+		// The renter delete runs the same shared guard again; the double protection is intentional.
+		n, cerr := countContentReferences(txn, upload.Protocol, upload.Hash, upload.ID)
+		if cerr != nil {
 			ownerCheckFailed = true
 			txn.AddError(cerr)
+		} else {
+			contentRefs = n
 		}
 		return txn
 	})
@@ -468,7 +469,7 @@ func (p *PinServiceDefault) deleteArtifactBytes(ctx context.Context, renter core
 	}
 	if err != nil {
 		if ownerCheckFailed {
-			return false, false, fmt.Errorf("failed to check other owners of content for upload %d: %w", upload.ID, err)
+			return false, false, fmt.Errorf("failed to check content references for upload %d: %w", upload.ID, err)
 		}
 		return false, false, fmt.Errorf("failed to look up storage record for upload %d: %w", upload.ID, err)
 	}
@@ -480,21 +481,21 @@ func (p *PinServiceDefault) deleteArtifactBytes(ctx context.Context, renter core
 			zap.String("status", string(record.Status)))
 		return false, false, nil
 	}
-	if otherOwners > 0 {
+	if contentRefs > 0 {
 		logger.Debug("storage record still owned or referenced by another upload; leaving bytes alone",
 			zap.Uint("upload_id", upload.ID),
 			zap.String("protocol", upload.Protocol),
-			zap.Int64("other_owners", otherOwners))
+			zap.Int64("content_refs", contentRefs))
 		return false, false, nil
 	}
 
-	if err := renter.DeleteObjectForUser(ctx, upload.UserID, sproto.Name(), objectKey); err != nil {
+	if err := deleteWithProvenance(ctx, renter, upload.UserID, sproto.Name(), objectKey, upload.Hash); err != nil {
 		return true, false, fmt.Errorf("failed to delete stored bytes for upload %d: %w", upload.ID, err)
 	}
 
 	// Observability only: fired once the renter delete succeeds, so listeners may treat the CID
-	// as reclaimed. Preserved or deferred rows never reach this point, and the record row is gone
-	// before backing bytes, so a later pass finds no record and cannot re-fire.
+	// as reclaimed. Preserved or deferred rows never reach this point, and the record row is
+	// hard-deleted after the backing attempt, so a later pass finds no record and cannot re-fire.
 	if ferr := core.Fire(p.Context(), event.EVENT_UPLOAD_RECLAIMED,
 		event.NewUploadReclaimedEvent(ctx, upload.ID, upload.Protocol, upload.Hash)); ferr != nil {
 		logger.Error("failed to fire upload.reclaimed event",

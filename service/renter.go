@@ -10,6 +10,8 @@ import (
 	"os"
 	"time"
 
+	mh "github.com/multiformats/go-multihash"
+
 	"go.lumeweb.com/portal/core"
 	"go.lumeweb.com/portal/db"
 	"go.lumeweb.com/portal/db/models"
@@ -759,7 +761,9 @@ func (r *RenterService) uploadToSpace(ctx context.Context, params *core.Multipar
 }
 
 // GetObject retrieves an object from Sia or the staging backend, depending
-// on its state.
+// on its state. Resolution contract: user-context fetches resolve through the caller's space
+// membership. Context-free fetches read the global row and its app-key SealedData. The account
+// copy is a transitional fallback for rows without a registered space.
 func (r *RenterService) GetObject(ctx context.Context, bucket string, fileName string, options core.DownloadOptions) (io.ReadCloser, error) {
 	ctx, span := core.TraceMethod(ctx, "RenterService.GetObject")
 	defer span.End()
@@ -905,17 +909,26 @@ func (r *RenterService) GetObjectMetadata(ctx context.Context, bucket string, fi
 // deletion via its own CAS (packing->uploaded) failing and clean up the
 // orphaned SDK object.
 func (r *RenterService) DeleteObject(ctx context.Context, bucket string, fileName string) error {
-	return r.deleteObject(ctx, 0, bucket, fileName)
+	return r.deleteObject(ctx, 0, bucket, fileName, nil)
 }
 
 // DeleteObjectForUser deletes an artifact, routing the indexer-side delete through
 // userID's shared space when a registry row exists for (userID, bucket), else the
 // account path. Staged rows are unaffected (the staging backend is owner-independent).
 func (r *RenterService) DeleteObjectForUser(ctx context.Context, userID uint, bucket string, fileName string) error {
-	return r.deleteObject(ctx, userID, bucket, fileName)
+	return r.deleteObject(ctx, userID, bucket, fileName, nil)
 }
 
-func (r *RenterService) deleteObject(ctx context.Context, ownerUserID uint, bucket string, fileName string) error {
+// DeleteObjectWithProvenance runs the copy-scoped delete with the reference guard active: it
+// carries the content hash so the guard can resolve references by (protocol, hash). In-repo
+// callers (storage service, reclaim cron) route through it; interface-only callers keep the
+// plain methods above, which run the same flow without the guard until provenance threading
+// reaches them.
+func (r *RenterService) DeleteObjectWithProvenance(ctx context.Context, ownerUserID uint, bucket string, fileName string, contentHash mh.Multihash) error {
+	return r.deleteObject(ctx, ownerUserID, bucket, fileName, contentHash)
+}
+
+func (r *RenterService) deleteObject(ctx context.Context, ownerUserID uint, bucket string, fileName string, contentHash mh.Multihash) error {
 	ctx, span := core.TraceMethod(ctx, "RenterService.DeleteObject")
 	defer span.End()
 	span.SetAttributes(
@@ -944,6 +957,38 @@ func (r *RenterService) deleteObject(ctx context.Context, ownerUserID uint, buck
 		}
 	}
 
+	// Copy-scoped delete: remove this caller's copy first. The ledger row outlives every
+	// reference to its content, so a delete stopped by the guard below must still have removed
+	// the caller's own copy. Prefer the owner's space when provenance is available, fall back
+	// to the account path (legacy copies are retained by the migration job; pre-backfill rows
+	// live only there). Backing failure stays warn-only.
+	if siaObj.SiaObjectID != "" {
+		if err := r.deleteBacking(ctx, ownerUserID, bucket, siaObjID); err != nil {
+			r.Logger().Warn("failed to delete object from SDK",
+				zap.String("siaObjectID", siaObj.SiaObjectID),
+				zap.Error(err),
+			)
+		}
+	}
+
+	// Reference guard: while any reference remains, the row and the shared bytes outlive this
+	// caller's copy; references-remaining is success, not an error. Without content provenance
+	// the guard cannot run and the delete proceeds unconditionally (pre-guard behavior).
+	if len(contentHash) > 0 {
+		refs, err := r.countLiveContentReferences(ctx, bucket, contentHash)
+		if err != nil {
+			return fmt.Errorf("failed to check content references for %q: %w", fileName, err)
+		}
+		if refs > 0 {
+			r.Logger().Debug("content still referenced; ledger row retained",
+				zap.String("protocol", bucket),
+				zap.String("objectKey", fileName),
+				zap.Int64("references", refs),
+			)
+			return nil
+		}
+	}
+
 	// FSM CAS transition: current state -> deleting.
 	// The FSM validates that the current state is a legal source for the
 	// "delete" event (staged or uploaded). If the object is "packing", the
@@ -960,25 +1005,13 @@ func (r *RenterService) deleteObject(ctx context.Context, ownerUserID uint, buck
 		return fmt.Errorf("cannot delete object %s/%s: state changed during delete (was %s)", bucket, fileName, siaObj.Status)
 	}
 
-	// Delete the DB row first so that if it fails, the backing data
-	// (SDK object, staging data) is still intact and the row is not
-	// stuck in "deleting" with no backing data.
+	// Zero references remain: hard-delete the ledger row. The caller's copy already went above
+	// with warn-only failure handling, so a failed row delete stays re-surfacable by the
+	// reclaim redrive pass.
 	if err := db.RetryableComponentLock(r, func(db *gorm.DB) *gorm.DB {
 		return db.WithContext(ctx).Unscoped().Delete(siaObj)
 	}); err != nil {
 		return fmt.Errorf("failed to delete sia_object record: %w", err)
-	}
-
-	// If uploaded, delete from the backing store: prefer the owner's space when
-	// provenance is available, fall back to the account path (legacy copies are
-	// retained by the migration job; pre-backfill rows live only there).
-	if siaObj.SiaObjectID != "" {
-		if err := r.deleteBacking(ctx, ownerUserID, bucket, siaObjID); err != nil {
-			r.Logger().Warn("failed to delete object from SDK",
-				zap.String("siaObjectID", siaObj.SiaObjectID),
-				zap.Error(err),
-			)
-		}
 	}
 
 	// If staged, delete from staging backend.
@@ -992,6 +1025,28 @@ func (r *RenterService) deleteObject(ctx context.Context, ownerUserID uint, buck
 	}
 
 	return nil
+}
+
+// countLiveContentReferences runs the shared reference guard under the component lock, with a
+// session clone and per-attempt reset because RetryOnLock may re-run the callback after a lock
+// error and AddError mutates its receiver.
+func (r *RenterService) countLiveContentReferences(ctx context.Context, protocol string, hash mh.Multihash) (int64, error) {
+	var refs int64
+	err := db.RetryableComponentLock(r, func(tx *gorm.DB) *gorm.DB {
+		refs = 0
+		txn := tx.Session(&gorm.Session{NewDB: true}).WithContext(ctx)
+		n, cerr := countContentReferences(txn, protocol, hash, 0)
+		if cerr != nil {
+			txn.AddError(cerr)
+			return txn
+		}
+		refs = n
+		return txn
+	})
+	if err != nil {
+		return 0, err
+	}
+	return refs, nil
 }
 
 // deleteBacking removes the indexer object for siaObjID. No registry row means the
@@ -1299,9 +1354,11 @@ func importableSealedObject(obj *models.RenterObject) (sdk.SealedObject, bool) {
 	return sealed, true
 }
 
-// ImportObjectToSpace pins a stored object into userID's space for protocol from its
-// sealed record, reconstructed with the app key. It moves no bytes through an upload
-// and deletes nothing; the renter_objects row is only read.
+// ImportObjectToSpace pins a stored object into userID's space from its sealed record,
+// reconstructed with the app key. It moves no bytes and deletes nothing; the row is read-only.
+// A missing row fails closed: reconstruction is schema-impossible today (sealed data lives
+// only on the row, deletes hard-delete it), and carrying sealed bytes on the call would need
+// a core interface extension.
 func (r *RenterService) ImportObjectToSpace(ctx context.Context, userID uint, protocol string, objectKey []byte) error {
 	ctx, span := core.TraceMethod(ctx, "RenterService.ImportObjectToSpace")
 	defer span.End()
