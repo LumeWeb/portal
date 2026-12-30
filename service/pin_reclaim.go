@@ -431,22 +431,54 @@ func (p *PinServiceDefault) deleteArtifactBytes(ctx context.Context, renter core
 	logger := p.Logger()
 
 	var record models.RenterObject
+	var otherOwners int64
+	var recordMissing, ownerCheckFailed bool
 	err := db.RetryableComponentLock(p, func(tx *gorm.DB) *gorm.DB {
-		return tx.WithContext(ctx).
-			Where("protocol = ? AND object_key = ?", upload.Protocol, objectKey).
-			First(&record)
+		// Reset per attempt: RetryOnLock may re-run the callback after a lock error.
+		recordMissing, ownerCheckFailed = false, false
+		// Session clone: AddError mutates its receiver, and RetryOnLock passes the
+		// component's shared handle (same discipline as restoreTombstonedIfPinned).
+		txn := tx.Session(&gorm.Session{NewDB: true}).WithContext(ctx)
+		if ferr := txn.Where("protocol = ? AND object_key = ?", upload.Protocol, objectKey).
+			First(&record).Error; ferr != nil {
+			recordMissing = errors.Is(ferr, gorm.ErrRecordNotFound)
+			if !recordMissing {
+				txn.AddError(ferr)
+			}
+			return txn
+		}
+		if record.Status != models.RenterObjectStatusUploaded {
+			return txn // unsettled record: defer to a later run without counting owners
+		}
+		// Ownership guard: the record may now belong to a different upload of the same content — a
+		// re-upload after reclaim recreates or shares it (the unique index covers only active rows).
+		// Never delete bytes another row still owns: an ACTIVE sharer owns them outright, and a
+		// tombstoned sharer with an active pin keeps its content alive until that pin is released.
+		// The check sits immediately before the delete to keep the race window small. It cannot be
+		// made airtight without coordinating with the renter store path, which is out of scope here.
+		if cerr := txn.Model(&models.Upload{}).Unscoped().
+			Where("protocol = ? AND hash = ? AND id <> ?", upload.Protocol, upload.Hash, upload.ID).
+			Where("(deleted_at IS NULL OR EXISTS (SELECT 1 FROM pins p " +
+				"WHERE p.upload_id = uploads.id AND p.deleted_at IS NULL))").
+			Count(&otherOwners).Error; cerr != nil {
+			ownerCheckFailed = true
+			txn.AddError(cerr)
+		}
+		return txn
 	})
+	if recordMissing {
+		logger.Debug("no storage record for orphan upload; nothing stored to reclaim",
+			zap.Uint("upload_id", upload.ID),
+			zap.String("protocol", upload.Protocol),
+			zap.String("object_key", objectKey))
+		return false, false, nil
+	}
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			logger.Debug("no storage record for orphan upload; nothing stored to reclaim",
-				zap.Uint("upload_id", upload.ID),
-				zap.String("protocol", upload.Protocol),
-				zap.String("object_key", objectKey))
-			return false, false, nil
+		if ownerCheckFailed {
+			return false, false, fmt.Errorf("failed to check other owners of content for upload %d: %w", upload.ID, err)
 		}
 		return false, false, fmt.Errorf("failed to look up storage record for upload %d: %w", upload.ID, err)
 	}
-
 	if record.Status != models.RenterObjectStatusUploaded {
 		logger.Warn("storage record not settled; deferring byte deletion to a later run",
 			zap.Uint("upload_id", upload.ID),
@@ -454,23 +486,6 @@ func (p *PinServiceDefault) deleteArtifactBytes(ctx context.Context, renter core
 			zap.String("object_key", objectKey),
 			zap.String("status", string(record.Status)))
 		return false, false, nil
-	}
-
-	// Ownership guard: the record may now belong to a different upload of the same content — a
-	// re-upload after reclaim recreates or shares it (the unique index covers only active rows).
-	// Never delete bytes another row still owns: an ACTIVE sharer owns them outright, and a
-	// tombstoned sharer with an active pin keeps its content alive until that pin is released.
-	// The check sits immediately before the delete to keep the race window small. It cannot be
-	// made airtight without coordinating with the renter store path, which is out of scope here.
-	var otherOwners int64
-	if err := db.RetryableComponentLock(p, func(tx *gorm.DB) *gorm.DB {
-		return tx.WithContext(ctx).Model(&models.Upload{}).Unscoped().
-			Where("protocol = ? AND hash = ? AND id <> ?", upload.Protocol, upload.Hash, upload.ID).
-			Where("(deleted_at IS NULL OR EXISTS (SELECT 1 FROM pins p " +
-				"WHERE p.upload_id = uploads.id AND p.deleted_at IS NULL))").
-			Count(&otherOwners)
-	}); err != nil {
-		return false, false, fmt.Errorf("failed to check other owners of content for upload %d: %w", upload.ID, err)
 	}
 	if otherOwners > 0 {
 		logger.Debug("storage record still owned or referenced by another upload; leaving bytes alone",
