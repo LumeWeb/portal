@@ -18,6 +18,7 @@ import (
 	coreTesting "go.lumeweb.com/portal/core/testing"
 	"go.lumeweb.com/portal/core/testing/mocks"
 	"go.lumeweb.com/portal/db/models"
+	"go.lumeweb.com/portal/event"
 	"go.lumeweb.com/portal/service"
 )
 
@@ -102,6 +103,8 @@ func tombstoneAt(tb coreTesting.TB, ctx coreTesting.TestContext, uploadID uint, 
 func TestReclaimOrphanedUploads_UnreferencedEverywhere(t *testing.T) {
 	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
 		proto := reclaimTestProtocol(tb)
+		recorder := coreTesting.NewEventRecorder()
+		recorder.Listen(ctx, event.EVENT_UPLOAD_RECLAIMED)
 		hash := reclaimTestMultihash(tb)
 		objectKey := proto.EncodeFileName(core.NewStorageHashFromMultihash(hash, 0, nil))
 
@@ -151,6 +154,8 @@ func TestReclaimOrphanedUploads_UnreferencedEverywhere(t *testing.T) {
 		assert.Zero(tb, report2.RedriveAttempted, "resolved tombstones are scanned but not attempted")
 		assert.Zero(tb, report2.Failed)
 		assert.Equal(tb, 1, deleteCalls, "second run must not re-delete bytes")
+		assert.Len(tb, recorder.GetEvents(event.EVENT_UPLOAD_RECLAIMED), 1,
+			"exactly one reclaim signal across both runs")
 
 		var final models.Upload
 		require.NoError(tb, ctx.DB().Unscoped().First(&final, upload.ID).Error)
@@ -213,6 +218,8 @@ func TestReclaimOrphanedUploads_ReferencedSomewhere(t *testing.T) {
 func TestReclaimOrphanedUploads_FailureConverges(t *testing.T) {
 	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
 		proto := reclaimTestProtocol(tb)
+		recorder := coreTesting.NewEventRecorder()
+		recorder.Listen(ctx, event.EVENT_UPLOAD_RECLAIMED)
 		hash := reclaimTestMultihash(tb)
 		objectKey := proto.EncodeFileName(core.NewStorageHashFromMultihash(hash, 0, nil))
 
@@ -252,6 +259,8 @@ func TestReclaimOrphanedUploads_FailureConverges(t *testing.T) {
 		assert.Equal(tb, 2, report1.Failed, "pass-1 and same-run redrive failures must both count")
 		assert.Equal(tb, 1, report1.RedriveAttempted)
 		assert.Equal(tb, 2, deleteCalls)
+		assert.False(tb, recorder.HasEvent(event.EVENT_UPLOAD_RECLAIMED),
+			"a failed byte delete must not signal reclaim listeners")
 
 		// Tombstone stays; the storage record is untouched (still uploaded).
 		var tombstoned models.Upload
@@ -269,6 +278,8 @@ func TestReclaimOrphanedUploads_FailureConverges(t *testing.T) {
 		assert.Equal(tb, 1, report2.RedriveAttempted)
 		assert.Zero(tb, report2.Failed)
 		assert.Equal(tb, 3, deleteCalls)
+		assert.Len(tb, recorder.GetEvents(event.EVENT_UPLOAD_RECLAIMED), 1,
+			"the redrive-confirmed delete signals exactly once")
 
 		var records int64
 		require.NoError(tb, ctx.DB().Unscoped().Model(&models.RenterObject{}).
@@ -730,6 +741,8 @@ func TestReclaimOrphanedUploads_RestoreRefusesWhenActiveHashTwinExists(t *testin
 func TestReclaimOrphanedUploads_TombstonedPinnedSharerProtectsBytes(t *testing.T) {
 	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
 		proto := reclaimTestProtocol(tb)
+		recorder := coreTesting.NewEventRecorder()
+		recorder.Listen(ctx, event.EVENT_UPLOAD_RECLAIMED)
 		hash := reclaimTestMultihash(tb)
 		objectKey := proto.EncodeFileName(core.NewStorageHashFromMultihash(hash, 0, nil))
 
@@ -764,6 +777,8 @@ func TestReclaimOrphanedUploads_TombstonedPinnedSharerProtectsBytes(t *testing.T
 		assert.Zero(tb, deleteCalls, "bytes shared with a pinned tombstoned row must survive")
 		assert.Zero(tb, report.BytesDeleted)
 		assert.Equal(tb, 1, report.Tombstoned, "the unpinned twin is tombstoned; its deletion defers")
+		assert.False(tb, recorder.HasEvent(event.EVENT_UPLOAD_RECLAIMED),
+			"preserved bytes must not signal reclaim listeners")
 
 		var pinnedRow models.Upload
 		require.NoError(tb, ctx.DB().First(&pinnedRow, pinned.ID).Error)
