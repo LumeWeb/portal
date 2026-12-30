@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/samber/lo"
 	"go.lumeweb.com/portal/core"
 	"go.lumeweb.com/portal/db"
 	"go.lumeweb.com/portal/db/models"
@@ -140,6 +141,12 @@ func (p *PinServiceDefault) ScheduleJobs(ctx context.Context, crn core.CronServi
 	return nil
 }
 
+// reclaimRunError joins a pass-level failure with the run's accumulated candidate failures so
+// one surfaced error carries both.
+func reclaimRunError(what string, err error, failures []error) error {
+	return errors.Join(fmt.Errorf("%s: %w", what, err), errors.Join(failures...))
+}
+
 // ReclaimOrphanedUploads runs one global-zero reclaim pass in two phases. Pass 1 sweeps active
 // uploads with zero pins anywhere, tombstoning each via a winner-takes-all CAS that re-counts
 // pins inside the tx, then deletes bytes through the renter path after verifying the global
@@ -224,9 +231,7 @@ func (p *PinServiceDefault) ReclaimOrphanedUploads(ctx context.Context) (Reclaim
 				Find(&tombstoned)
 		})
 		if err != nil {
-			return report, errors.Join(
-				fmt.Errorf("failed to scan tombstoned uploads for redrive: %w", err),
-				errors.Join(failures...))
+			return report, reclaimRunError("failed to scan tombstoned uploads for redrive", err, failures)
 		}
 		if len(tombstoned) == 0 {
 			break
@@ -234,9 +239,7 @@ func (p *PinServiceDefault) ReclaimOrphanedUploads(ctx context.Context) (Reclaim
 
 		skips, err := p.classifyRedrivePage(ctx, tombstoned)
 		if err != nil {
-			return report, errors.Join(
-				fmt.Errorf("failed to classify redrive page: %w", err),
-				errors.Join(failures...))
+			return report, reclaimRunError("failed to classify redrive page", err, failures)
 		}
 
 		for i := range tombstoned {
@@ -273,9 +276,7 @@ func (p *PinServiceDefault) ReclaimOrphanedUploads(ctx context.Context) (Reclaim
 	}
 
 	if err := p.probeAbandonedTombstones(ctx, windowStart, &report); err != nil {
-		return report, errors.Join(
-			fmt.Errorf("failed to probe abandoned tombstones: %w", err),
-			errors.Join(failures...))
+		return report, reclaimRunError("failed to probe abandoned tombstones", err, failures)
 	}
 
 	if len(failures) > 0 {
@@ -430,22 +431,54 @@ func (p *PinServiceDefault) deleteArtifactBytes(ctx context.Context, renter core
 	logger := p.Logger()
 
 	var record models.RenterObject
+	var otherOwners int64
+	var recordMissing, ownerCheckFailed bool
 	err := db.RetryableComponentLock(p, func(tx *gorm.DB) *gorm.DB {
-		return tx.WithContext(ctx).
-			Where("protocol = ? AND object_key = ?", upload.Protocol, objectKey).
-			First(&record)
+		// Reset per attempt: RetryOnLock may re-run the callback after a lock error.
+		recordMissing, ownerCheckFailed = false, false
+		// Session clone: AddError mutates its receiver, and RetryOnLock passes the
+		// component's shared handle (same discipline as restoreTombstonedIfPinned).
+		txn := tx.Session(&gorm.Session{NewDB: true}).WithContext(ctx)
+		if ferr := txn.Where("protocol = ? AND object_key = ?", upload.Protocol, objectKey).
+			First(&record).Error; ferr != nil {
+			recordMissing = errors.Is(ferr, gorm.ErrRecordNotFound)
+			if !recordMissing {
+				txn.AddError(ferr)
+			}
+			return txn
+		}
+		if record.Status != models.RenterObjectStatusUploaded {
+			return txn // unsettled record: defer to a later run without counting owners
+		}
+		// Ownership guard: the record may now belong to a different upload of the same content — a
+		// re-upload after reclaim recreates or shares it (the unique index covers only active rows).
+		// Never delete bytes another row still owns: an ACTIVE sharer owns them outright, and a
+		// tombstoned sharer with an active pin keeps its content alive until that pin is released.
+		// The check sits immediately before the delete to keep the race window small. It cannot be
+		// made airtight without coordinating with the renter store path, which is out of scope here.
+		if cerr := txn.Model(&models.Upload{}).Unscoped().
+			Where("protocol = ? AND hash = ? AND id <> ?", upload.Protocol, upload.Hash, upload.ID).
+			Where("(deleted_at IS NULL OR EXISTS (SELECT 1 FROM pins p " +
+				"WHERE p.upload_id = uploads.id AND p.deleted_at IS NULL))").
+			Count(&otherOwners).Error; cerr != nil {
+			ownerCheckFailed = true
+			txn.AddError(cerr)
+		}
+		return txn
 	})
+	if recordMissing {
+		logger.Debug("no storage record for orphan upload; nothing stored to reclaim",
+			zap.Uint("upload_id", upload.ID),
+			zap.String("protocol", upload.Protocol),
+			zap.String("object_key", objectKey))
+		return false, false, nil
+	}
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			logger.Debug("no storage record for orphan upload; nothing stored to reclaim",
-				zap.Uint("upload_id", upload.ID),
-				zap.String("protocol", upload.Protocol),
-				zap.String("object_key", objectKey))
-			return false, false, nil
+		if ownerCheckFailed {
+			return false, false, fmt.Errorf("failed to check other owners of content for upload %d: %w", upload.ID, err)
 		}
 		return false, false, fmt.Errorf("failed to look up storage record for upload %d: %w", upload.ID, err)
 	}
-
 	if record.Status != models.RenterObjectStatusUploaded {
 		logger.Warn("storage record not settled; deferring byte deletion to a later run",
 			zap.Uint("upload_id", upload.ID),
@@ -453,23 +486,6 @@ func (p *PinServiceDefault) deleteArtifactBytes(ctx context.Context, renter core
 			zap.String("object_key", objectKey),
 			zap.String("status", string(record.Status)))
 		return false, false, nil
-	}
-
-	// Ownership guard: the record may now belong to a different upload of the same content — a
-	// re-upload after reclaim recreates or shares it (the unique index covers only active rows).
-	// Never delete bytes another row still owns: an ACTIVE sharer owns them outright, and a
-	// tombstoned sharer with an active pin keeps its content alive until that pin is released.
-	// The check sits immediately before the delete to keep the race window small. It cannot be
-	// made airtight without coordinating with the renter store path, which is out of scope here.
-	var otherOwners int64
-	if err := db.RetryableComponentLock(p, func(tx *gorm.DB) *gorm.DB {
-		return tx.WithContext(ctx).Model(&models.Upload{}).Unscoped().
-			Where("protocol = ? AND hash = ? AND id <> ?", upload.Protocol, upload.Hash, upload.ID).
-			Where("(deleted_at IS NULL OR EXISTS (SELECT 1 FROM pins p " +
-				"WHERE p.upload_id = uploads.id AND p.deleted_at IS NULL))").
-			Count(&otherOwners)
-	}); err != nil {
-		return false, false, fmt.Errorf("failed to check other owners of content for upload %d: %w", upload.ID, err)
 	}
 	if otherOwners > 0 {
 		logger.Debug("storage record still owned or referenced by another upload; leaving bytes alone",
@@ -655,42 +671,18 @@ func (p *PinServiceDefault) probeAbandonedTombstones(ctx context.Context, window
 			break
 		}
 
-		ids := make([]uint, len(old))
-		for i := range old {
-			ids[i] = old[i].ID
-		}
-		pinCounts, err := p.bulkActivePinCounts(ctx, ids)
-		if err != nil {
-			return err
-		}
-
-		fetch := make(map[string][]string, len(old))
-		keyOf := make(map[uint]string, len(old))
-		for i := range old {
-			upload := &old[i]
-			if pinCounts[upload.ID] > 0 {
-				continue // a live pin legitimately holds these bytes
-			}
-			_, objectKey, ok := p.resolveStorageKey(upload)
-			if !ok {
-				continue
-			}
-			keyOf[upload.ID] = objectKey
-			fetch[upload.Protocol] = append(fetch[upload.Protocol], objectKey)
-		}
-
-		records, err := p.bulkStorageRecords(ctx, fetch)
+		scan, err := p.scanZeroPinPage(ctx, old)
 		if err != nil {
 			return err
 		}
 
 		for i := range old {
 			upload := &old[i]
-			objectKey, ok := keyOf[upload.ID]
+			objectKey, ok := scan.keyOf[upload.ID]
 			if !ok {
 				continue
 			}
-			record, found := records[upload.Protocol][objectKey]
+			record, found := scan.records[upload.Protocol][objectKey]
 			if !found {
 				continue
 			}
@@ -753,9 +745,8 @@ type pinCountRow struct {
 
 // Uploads with no active pin row are absent from the result (count zero).
 func (p *PinServiceDefault) bulkActivePinCounts(ctx context.Context, ids []uint) (map[uint]int64, error) {
-	counts := make(map[uint]int64, len(ids))
 	if len(ids) == 0 {
-		return counts, nil
+		return map[uint]int64{}, nil
 	}
 	var rows []pinCountRow
 	if err := db.RetryableComponentLock(p, func(tx *gorm.DB) *gorm.DB {
@@ -767,10 +758,7 @@ func (p *PinServiceDefault) bulkActivePinCounts(ctx context.Context, ids []uint)
 	}); err != nil {
 		return nil, fmt.Errorf("failed to bulk-count active pins: %w", err)
 	}
-	for _, row := range rows {
-		counts[row.UploadID] = row.Cnt
-	}
-	return counts, nil
+	return lo.SliceToMap(rows, func(row pinCountRow) (uint, int64) { return row.UploadID, row.Cnt }), nil
 }
 
 // bulkStorageRecords fetches one query per protocol for its key list. Keys with no row are
@@ -786,37 +774,38 @@ func (p *PinServiceDefault) bulkStorageRecords(ctx context.Context, fetch map[st
 		}); err != nil {
 			return nil, fmt.Errorf("failed to bulk-fetch storage records for protocol %q: %w", protocol, err)
 		}
-		byKey := make(map[string]models.RenterObject, len(found))
-		for _, record := range found {
-			byKey[record.ObjectKey] = record
-		}
-		records[protocol] = byKey
+		records[protocol] = lo.KeyBy(found, func(record models.RenterObject) string { return record.ObjectKey })
 	}
 	return records, nil
 }
 
-// classifyRedrivePage decides which tombstones on a page can be skipped without per-row queries.
-func (p *PinServiceDefault) classifyRedrivePage(ctx context.Context, page []models.Upload) (map[uint]redriveSkip, error) {
-	ids := make([]uint, len(page))
-	for i := range page {
-		ids[i] = page[i].ID
-	}
+// zeroPinScan is one page's zero-pin view: active pin counts per upload, resolved object keys
+// for the zero-pin uploads, and the renter records those keys resolve to.
+type zeroPinScan struct {
+	pinCounts map[uint]int64
+	keyOf     map[uint]string
+	records   map[string]map[string]models.RenterObject
+}
+
+// scanZeroPinPage resolves which uploads on a page have no active pins anywhere and fetches the
+// renter records for their object keys. Rows with live pins or unresolvable storage keys are
+// absent from keyOf; callers decide what each absence means.
+func (p *PinServiceDefault) scanZeroPinPage(ctx context.Context, page []models.Upload) (zeroPinScan, error) {
+	ids := lo.Map(page, func(u models.Upload, _ int) uint { return u.ID })
 	pinCounts, err := p.bulkActivePinCounts(ctx, ids)
 	if err != nil {
-		return nil, err
+		return zeroPinScan{}, err
 	}
 
-	skips := make(map[uint]redriveSkip, len(page))
 	keyOf := make(map[uint]string, len(page))
-	fetch := make(map[string][]string)
+	fetch := make(map[string][]string, len(page))
 	for i := range page {
 		upload := &page[i]
 		if pinCounts[upload.ID] > 0 {
-			continue
+			continue // a live pin legitimately holds these bytes
 		}
 		_, objectKey, ok := p.resolveStorageKey(upload)
 		if !ok {
-			skips[upload.ID] = redriveSkip{kind: skipUnresolvable}
 			continue
 		}
 		keyOf[upload.ID] = objectKey
@@ -825,16 +814,30 @@ func (p *PinServiceDefault) classifyRedrivePage(ctx context.Context, page []mode
 
 	records, err := p.bulkStorageRecords(ctx, fetch)
 	if err != nil {
+		return zeroPinScan{}, err
+	}
+	return zeroPinScan{pinCounts: pinCounts, keyOf: keyOf, records: records}, nil
+}
+
+// classifyRedrivePage decides which tombstones on a page can be skipped without per-row queries.
+func (p *PinServiceDefault) classifyRedrivePage(ctx context.Context, page []models.Upload) (map[uint]redriveSkip, error) {
+	scan, err := p.scanZeroPinPage(ctx, page)
+	if err != nil {
 		return nil, err
 	}
 
+	skips := make(map[uint]redriveSkip, len(page))
 	for i := range page {
 		upload := &page[i]
-		objectKey, zeroPinned := keyOf[upload.ID]
-		if !zeroPinned {
+		if scan.pinCounts[upload.ID] > 0 {
+			continue // redrive re-checks pins per row; a pinned row is never skipped
+		}
+		objectKey, hasKey := scan.keyOf[upload.ID]
+		if !hasKey {
+			skips[upload.ID] = redriveSkip{kind: skipUnresolvable}
 			continue
 		}
-		record, found := records[upload.Protocol][objectKey]
+		record, found := scan.records[upload.Protocol][objectKey]
 		if !found {
 			skips[upload.ID] = redriveSkip{kind: skipResolved, objectKey: objectKey}
 			continue

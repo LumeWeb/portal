@@ -76,6 +76,26 @@ func activeUploadCount(tb coreTesting.TB, ctx coreTesting.TestContext) int64 {
 	return count
 }
 
+// seedRenterRecord creates a storage record for the reclaim paths; siaID is repeated to the
+// 64-character SiaObjectID so each fixture keeps its own id within a test database.
+func seedRenterRecord(tb coreTesting.TB, ctx coreTesting.TestContext, objectKey, siaID string, size int64, status models.RenterObjectStatus) {
+	tb.Helper()
+	require.NoError(tb, ctx.DB().Create(&models.RenterObject{
+		Protocol:    reclaimProtoName,
+		Bucket:      reclaimProtoName,
+		ObjectKey:   objectKey,
+		SiaObjectID: strings.Repeat(siaID, 32),
+		Size:        size,
+		Status:      status,
+	}).Error)
+}
+
+// tombstoneAt backdates an upload's deleted_at so the reclaim passes treat it as reclaimed.
+func tombstoneAt(tb coreTesting.TB, ctx coreTesting.TestContext, uploadID uint, at time.Time) {
+	tb.Helper()
+	require.NoError(tb, ctx.DB().Exec("UPDATE uploads SET deleted_at = ? WHERE id = ?", at, uploadID).Error)
+}
+
 // TestReclaimOrphanedUploads_UnreferencedEverywhere covers criterion (a): an upload with zero
 // pins anywhere is tombstoned and its bytes deleted through the renter path; a second run is
 // a no-op.
@@ -91,14 +111,7 @@ func TestReclaimOrphanedUploads_UnreferencedEverywhere(t *testing.T) {
 		upload := &models.Upload{UserID: user.ID, Hash: hash, Protocol: reclaimProtoName, Size: 17}
 		require.NoError(tb, ctx.DB().Create(upload).Error)
 
-		require.NoError(tb, ctx.DB().Create(&models.RenterObject{
-			Protocol:    reclaimProtoName,
-			Bucket:      reclaimProtoName,
-			ObjectKey:   objectKey,
-			SiaObjectID: strings.Repeat("ab", 32),
-			Size:        17,
-			Status:      models.RenterObjectStatusUploaded,
-		}).Error)
+		seedRenterRecord(tb, ctx, objectKey, "ab", 17, models.RenterObjectStatusUploaded)
 
 		renter := coreTesting.GetMockRenterService(ctx)
 		var deleteCalls int
@@ -163,14 +176,7 @@ func TestReclaimOrphanedUploads_ReferencedSomewhere(t *testing.T) {
 
 		require.NoError(tb, ctx.DB().Create(&models.Pin{UploadID: upload.ID, UserID: other.ID}).Error)
 
-		require.NoError(tb, ctx.DB().Create(&models.RenterObject{
-			Protocol:    reclaimProtoName,
-			Bucket:      reclaimProtoName,
-			ObjectKey:   objectKey,
-			SiaObjectID: strings.Repeat("cd", 32),
-			Size:        17,
-			Status:      models.RenterObjectStatusUploaded,
-		}).Error)
+		seedRenterRecord(tb, ctx, objectKey, "cd", 17, models.RenterObjectStatusUploaded)
 
 		renter := coreTesting.GetMockRenterService(ctx)
 		var deleteCalls int
@@ -216,14 +222,7 @@ func TestReclaimOrphanedUploads_FailureConverges(t *testing.T) {
 		upload := &models.Upload{UserID: user.ID, Hash: hash, Protocol: reclaimProtoName, Size: 17}
 		require.NoError(tb, ctx.DB().Create(upload).Error)
 
-		require.NoError(tb, ctx.DB().Create(&models.RenterObject{
-			Protocol:    reclaimProtoName,
-			Bucket:      reclaimProtoName,
-			ObjectKey:   objectKey,
-			SiaObjectID: strings.Repeat("ef", 32),
-			Size:        17,
-			Status:      models.RenterObjectStatusUploaded,
-		}).Error)
+		seedRenterRecord(tb, ctx, objectKey, "ef", 17, models.RenterObjectStatusUploaded)
 
 		// Fail the first two byte-delete attempts (pass 1 of run 1 and its same-run
 		// redrive pass), then succeed. The storage record is only removed on success,
@@ -302,8 +301,7 @@ func TestReclaimOrphanedUploads_OverlappingRunsNoDoubleDelete(t *testing.T) {
 
 		// Simulate the concurrent winner: the row is already tombstoned and its
 		// storage record was already deleted (nothing stored portal-side anymore).
-		require.NoError(tb, ctx.DB().Exec("UPDATE uploads SET deleted_at = ? WHERE id = ?",
-			time.Now().UTC(), upload.ID).Error)
+		tombstoneAt(tb, ctx, upload.ID, time.Now().UTC())
 
 		renter := coreTesting.GetMockRenterService(ctx)
 		var deleteCalls int
@@ -344,18 +342,10 @@ func TestReclaimOrphanedUploads_RedriveWindowBounds(t *testing.T) {
 		upload := &models.Upload{UserID: user.ID, Hash: hash, Protocol: reclaimProtoName, Size: 17}
 		require.NoError(tb, ctx.DB().Create(upload).Error)
 
-		require.NoError(tb, ctx.DB().Create(&models.RenterObject{
-			Protocol:    reclaimProtoName,
-			Bucket:      reclaimProtoName,
-			ObjectKey:   objectKey,
-			SiaObjectID: strings.Repeat("12", 32),
-			Size:        17,
-			Status:      models.RenterObjectStatusUploaded,
-		}).Error)
+		seedRenterRecord(tb, ctx, objectKey, "12", 17, models.RenterObjectStatusUploaded)
 
 		// Tombstone it, then age it well past the redrive window.
-		require.NoError(tb, ctx.DB().Exec("UPDATE uploads SET deleted_at = ? WHERE id = ?",
-			time.Now().UTC().AddDate(0, 0, -40), upload.ID).Error)
+		tombstoneAt(tb, ctx, upload.ID, time.Now().UTC().AddDate(0, 0, -40))
 
 		renter := coreTesting.GetMockRenterService(ctx)
 		var deleteCalls int
@@ -502,14 +492,7 @@ func TestReclaimOrphanedUploads_ActiveSharerProtectsBytes(t *testing.T) {
 
 		// The renter store path recreates the record for the shared key (dedup keeps one
 		// global record per (protocol, object_key)); simulate it directly.
-		require.NoError(tb, ctx.DB().Create(&models.RenterObject{
-			Protocol:    reclaimProtoName,
-			Bucket:      reclaimProtoName,
-			ObjectKey:   objectKey,
-			SiaObjectID: strings.Repeat("ab", 32),
-			Size:        17,
-			Status:      models.RenterObjectStatusUploaded,
-		}).Error)
+		seedRenterRecord(tb, ctx, objectKey, "ab", 17, models.RenterObjectStatusUploaded)
 		require.NoError(tb, ctx.DB().Create(&models.Pin{UploadID: active.ID, UserID: activeUser.ID}).Error)
 
 		// Every later run must refuse to delete the bytes the active row owns. No renter
@@ -548,7 +531,7 @@ func TestReclaimOrphanedUploads_ResolvedTombstonesDoNotStarvePendingDeletions(t 
 			require.NoError(tb, err)
 			filler := &models.Upload{UserID: user.ID, Hash: h, Protocol: reclaimProtoName, Size: 1}
 			require.NoError(tb, ctx.DB().Create(filler).Error)
-			require.NoError(tb, ctx.DB().Exec("UPDATE uploads SET deleted_at = ? WHERE id = ?", older, filler.ID).Error)
+			tombstoneAt(tb, ctx, filler.ID, older)
 		}
 
 		// The candidate whose byte delete will fail.
@@ -556,14 +539,7 @@ func TestReclaimOrphanedUploads_ResolvedTombstonesDoNotStarvePendingDeletions(t 
 		objectKey := proto.EncodeFileName(core.NewStorageHashFromMultihash(candHash, 0, nil))
 		cand := &models.Upload{UserID: user.ID, Hash: candHash, Protocol: reclaimProtoName, Size: 17}
 		require.NoError(tb, ctx.DB().Create(cand).Error)
-		require.NoError(tb, ctx.DB().Create(&models.RenterObject{
-			Protocol:    reclaimProtoName,
-			Bucket:      reclaimProtoName,
-			ObjectKey:   objectKey,
-			SiaObjectID: strings.Repeat("9f", 32),
-			Size:        17,
-			Status:      models.RenterObjectStatusUploaded,
-		}).Error)
+		seedRenterRecord(tb, ctx, objectKey, "9f", 17, models.RenterObjectStatusUploaded)
 
 		renter := coreTesting.GetMockRenterService(ctx)
 		var deleteCalls int
@@ -597,20 +573,12 @@ func TestReclaimOrphanedUploads_RedriveRefusesWhenPinAppears(t *testing.T) {
 		require.NoError(tb, ctx.DB().Create(&user).Error)
 		upload := &models.Upload{UserID: user.ID, Hash: hash, Protocol: reclaimProtoName, Size: 17}
 		require.NoError(tb, ctx.DB().Create(upload).Error)
-		require.NoError(tb, ctx.DB().Create(&models.RenterObject{
-			Protocol:    reclaimProtoName,
-			Bucket:      reclaimProtoName,
-			ObjectKey:   objectKey,
-			SiaObjectID: strings.Repeat("7e", 32),
-			Size:        17,
-			Status:      models.RenterObjectStatusUploaded,
-		}).Error)
+		seedRenterRecord(tb, ctx, objectKey, "7e", 17, models.RenterObjectStatusUploaded)
 
 		// Simulate the race outcome directly: row tombstoned, pin committed inside the
 		// count window, storage record still present. No renter expectation is set, so any
 		// DeleteObjectForUser call fails the test.
-		require.NoError(tb, ctx.DB().Exec("UPDATE uploads SET deleted_at = ? WHERE id = ?",
-			time.Now().UTC(), upload.ID).Error)
+		tombstoneAt(tb, ctx, upload.ID, time.Now().UTC())
 		require.NoError(tb, ctx.DB().Create(&models.Pin{UploadID: upload.ID, UserID: user.ID}).Error)
 
 		pin := reclaimPinService(tb, ctx)
@@ -661,8 +629,7 @@ func TestReclaimOrphanedUploads_MidScanRestoreDoesNotSkipPendingDeletions(t *tes
 			require.NoError(tb, err)
 			filler := &models.Upload{UserID: user.ID, Hash: h, Protocol: reclaimProtoName, Size: 1}
 			require.NoError(tb, ctx.DB().Create(filler).Error)
-			require.NoError(tb, ctx.DB().Exec("UPDATE uploads SET deleted_at = ? WHERE id = ?",
-				base.Add(time.Duration(i)*time.Minute), filler.ID).Error)
+			tombstoneAt(tb, ctx, filler.ID, base.Add(time.Duration(i)*time.Minute))
 		}
 
 		// The 200th row carries an active pin: refused and restored mid-scan, the mutation
@@ -671,24 +638,15 @@ func TestReclaimOrphanedUploads_MidScanRestoreDoesNotSkipPendingDeletions(t *tes
 		require.NoError(tb, err)
 		restored := &models.Upload{UserID: user.ID, Hash: rh, Protocol: reclaimProtoName, Size: 3}
 		require.NoError(tb, ctx.DB().Create(restored).Error)
-		require.NoError(tb, ctx.DB().Exec("UPDATE uploads SET deleted_at = ? WHERE id = ?",
-			base.Add(time.Duration(reclaimBatchFill-1)*time.Minute), restored.ID).Error)
+		tombstoneAt(tb, ctx, restored.ID, base.Add(time.Duration(reclaimBatchFill-1)*time.Minute))
 		require.NoError(tb, ctx.DB().Create(&models.Pin{UploadID: restored.ID, UserID: user.ID}).Error)
 
 		// The pending candidate sorts just past the first page boundary.
 		objectKey := proto.EncodeFileName(core.NewStorageHashFromMultihash(reclaimTestMultihash(tb), 0, nil))
 		pending := &models.Upload{UserID: user.ID, Hash: reclaimTestMultihash(tb), Protocol: reclaimProtoName, Size: 17}
 		require.NoError(tb, ctx.DB().Create(pending).Error)
-		require.NoError(tb, ctx.DB().Exec("UPDATE uploads SET deleted_at = ? WHERE id = ?",
-			base.Add(time.Duration(reclaimBatchFill)*time.Minute), pending.ID).Error)
-		require.NoError(tb, ctx.DB().Create(&models.RenterObject{
-			Protocol:    reclaimProtoName,
-			Bucket:      reclaimProtoName,
-			ObjectKey:   objectKey,
-			SiaObjectID: strings.Repeat("7c", 32),
-			Size:        17,
-			Status:      models.RenterObjectStatusUploaded,
-		}).Error)
+		tombstoneAt(tb, ctx, pending.ID, base.Add(time.Duration(reclaimBatchFill)*time.Minute))
+		seedRenterRecord(tb, ctx, objectKey, "7c", 17, models.RenterObjectStatusUploaded)
 
 		pin := reclaimPinService(tb, ctx)
 		var deleteCalls int
@@ -726,8 +684,7 @@ func TestReclaimOrphanedUploads_RestoreRefusesWhenActiveHashTwinExists(t *testin
 		// The tombstoned row carrying the raced pin.
 		raced := &models.Upload{UserID: user.ID, Hash: hash, Protocol: reclaimProtoName, Size: 17}
 		require.NoError(tb, ctx.DB().Create(raced).Error)
-		require.NoError(tb, ctx.DB().Exec("UPDATE uploads SET deleted_at = ? WHERE id = ?",
-			time.Now().UTC().Add(-time.Hour), raced.ID).Error)
+		tombstoneAt(tb, ctx, raced.ID, time.Now().UTC().Add(-time.Hour))
 		require.NoError(tb, ctx.DB().Create(&models.Pin{UploadID: raced.ID, UserID: user.ID}).Error)
 
 		// The active twin that owns the same content; pinned so pass 1 leaves it alone.
@@ -735,14 +692,7 @@ func TestReclaimOrphanedUploads_RestoreRefusesWhenActiveHashTwinExists(t *testin
 		require.NoError(tb, ctx.DB().Create(twin).Error)
 		require.NoError(tb, ctx.DB().Create(&models.Pin{UploadID: twin.ID, UserID: user.ID}).Error)
 
-		require.NoError(tb, ctx.DB().Create(&models.RenterObject{
-			Protocol:    reclaimProtoName,
-			Bucket:      reclaimProtoName,
-			ObjectKey:   objectKey,
-			SiaObjectID: strings.Repeat("5d", 32),
-			Size:        17,
-			Status:      models.RenterObjectStatusUploaded,
-		}).Error)
+		seedRenterRecord(tb, ctx, objectKey, "5d", 17, models.RenterObjectStatusUploaded)
 
 		pin := reclaimPinService(tb, ctx)
 		var deleteCalls int
@@ -789,21 +739,13 @@ func TestReclaimOrphanedUploads_TombstonedPinnedSharerProtectsBytes(t *testing.T
 		// Tombstoned row holding the raced pin, backdated so pass 2 sees it first.
 		pinned := &models.Upload{UserID: user.ID, Hash: hash, Protocol: reclaimProtoName, Size: 17}
 		require.NoError(tb, ctx.DB().Create(pinned).Error)
-		require.NoError(tb, ctx.DB().Exec("UPDATE uploads SET deleted_at = ? WHERE id = ?",
-			time.Now().UTC().Add(-time.Hour), pinned.ID).Error)
+		tombstoneAt(tb, ctx, pinned.ID, time.Now().UTC().Add(-time.Hour))
 		require.NoError(tb, ctx.DB().Create(&models.Pin{UploadID: pinned.ID, UserID: user.ID}).Error)
 
 		// The unpinned re-upload sharing the same content: a pass-1 candidate.
 		reupload := &models.Upload{UserID: user.ID, Hash: hash, Protocol: reclaimProtoName, Size: 17}
 		require.NoError(tb, ctx.DB().Create(reupload).Error)
-		require.NoError(tb, ctx.DB().Create(&models.RenterObject{
-			Protocol:    reclaimProtoName,
-			Bucket:      reclaimProtoName,
-			ObjectKey:   objectKey,
-			SiaObjectID: strings.Repeat("e4", 32),
-			Size:        17,
-			Status:      models.RenterObjectStatusUploaded,
-		}).Error)
+		seedRenterRecord(tb, ctx, objectKey, "e4", 17, models.RenterObjectStatusUploaded)
 
 		pin := reclaimPinService(tb, ctx)
 		var deleteCalls int
@@ -850,55 +792,30 @@ func TestReclaimOrphanedUploads_MixedPageClassification(t *testing.T) {
 		require.NoError(tb, err)
 		resolved := &models.Upload{UserID: user.ID, Hash: resolvedHash, Protocol: reclaimProtoName, Size: 1}
 		require.NoError(tb, ctx.DB().Create(resolved).Error)
-		require.NoError(tb, ctx.DB().Exec("UPDATE uploads SET deleted_at = ? WHERE id = ?",
-			time.Now().UTC().Add(-3*time.Hour), resolved.ID).Error)
+		tombstoneAt(tb, ctx, resolved.ID, time.Now().UTC().Add(-3*time.Hour))
 
 		deferredHash, err := mh.Sum([]byte("mixed-deferred"), mh.SHA2_256, -1)
 		require.NoError(tb, err)
 		deferredUpload := &models.Upload{UserID: user.ID, Hash: deferredHash, Protocol: reclaimProtoName, Size: 5}
 		require.NoError(tb, ctx.DB().Create(deferredUpload).Error)
 		deferredKey := proto.EncodeFileName(core.NewStorageHashFromMultihash(deferredHash, 0, nil))
-		require.NoError(tb, ctx.DB().Create(&models.RenterObject{
-			Protocol:    reclaimProtoName,
-			Bucket:      reclaimProtoName,
-			ObjectKey:   deferredKey,
-			SiaObjectID: strings.Repeat("cd", 32),
-			Size:        5,
-			Status:      models.RenterObjectStatusPacking,
-		}).Error)
-		require.NoError(tb, ctx.DB().Exec("UPDATE uploads SET deleted_at = ? WHERE id = ?",
-			time.Now().UTC().Add(-2*time.Hour), deferredUpload.ID).Error)
+		seedRenterRecord(tb, ctx, deferredKey, "cd", 5, models.RenterObjectStatusPacking)
+		tombstoneAt(tb, ctx, deferredUpload.ID, time.Now().UTC().Add(-2*time.Hour))
 
 		candHash := reclaimTestMultihash(tb)
 		candKey := proto.EncodeFileName(core.NewStorageHashFromMultihash(candHash, 0, nil))
 		cand := &models.Upload{UserID: user.ID, Hash: candHash, Protocol: reclaimProtoName, Size: 17}
 		require.NoError(tb, ctx.DB().Create(cand).Error)
-		require.NoError(tb, ctx.DB().Create(&models.RenterObject{
-			Protocol:    reclaimProtoName,
-			Bucket:      reclaimProtoName,
-			ObjectKey:   candKey,
-			SiaObjectID: strings.Repeat("ef", 32),
-			Size:        17,
-			Status:      models.RenterObjectStatusUploaded,
-		}).Error)
-		require.NoError(tb, ctx.DB().Exec("UPDATE uploads SET deleted_at = ? WHERE id = ?",
-			time.Now().UTC().Add(-time.Hour), cand.ID).Error)
+		seedRenterRecord(tb, ctx, candKey, "ef", 17, models.RenterObjectStatusUploaded)
+		tombstoneAt(tb, ctx, cand.ID, time.Now().UTC().Add(-time.Hour))
 
 		pinnedHash, err := mh.Sum([]byte("mixed-pinned"), mh.SHA2_256, -1)
 		require.NoError(tb, err)
 		pinned := &models.Upload{UserID: user.ID, Hash: pinnedHash, Protocol: reclaimProtoName, Size: 9}
 		require.NoError(tb, ctx.DB().Create(pinned).Error)
 		pinnedKey := proto.EncodeFileName(core.NewStorageHashFromMultihash(pinnedHash, 0, nil))
-		require.NoError(tb, ctx.DB().Create(&models.RenterObject{
-			Protocol:    reclaimProtoName,
-			Bucket:      reclaimProtoName,
-			ObjectKey:   pinnedKey,
-			SiaObjectID: strings.Repeat("ab", 32),
-			Size:        9,
-			Status:      models.RenterObjectStatusUploaded,
-		}).Error)
-		require.NoError(tb, ctx.DB().Exec("UPDATE uploads SET deleted_at = ? WHERE id = ?",
-			time.Now().UTC(), pinned.ID).Error)
+		seedRenterRecord(tb, ctx, pinnedKey, "ab", 9, models.RenterObjectStatusUploaded)
+		tombstoneAt(tb, ctx, pinned.ID, time.Now().UTC())
 		require.NoError(tb, ctx.DB().Create(&models.Pin{UploadID: pinned.ID, UserID: user.ID}).Error)
 
 		renter := coreTesting.GetMockRenterService(ctx)
@@ -946,31 +863,21 @@ func TestReclaimOrphanedUploads_AbandonedProbeCountsStuckBytes(t *testing.T) {
 			upload := &models.Upload{UserID: user.ID, Hash: h, Protocol: reclaimProtoName, Size: size}
 			require.NoError(tb, ctx.DB().Create(upload).Error)
 			key := proto.EncodeFileName(core.NewStorageHashFromMultihash(h, 0, nil))
-			require.NoError(tb, ctx.DB().Exec("UPDATE uploads SET deleted_at = ? WHERE id = ?",
-				time.Now().UTC().Add(-age), upload.ID).Error)
+			tombstoneAt(tb, ctx, upload.ID, time.Now().UTC().Add(-age))
 			return upload, key
 		}
 
 		_, stuckKey := newTombstone("abandoned-stuck", 7, 40*24*time.Hour)
-		require.NoError(tb, ctx.DB().Create(&models.RenterObject{
-			Protocol: reclaimProtoName, Bucket: reclaimProtoName, ObjectKey: stuckKey,
-			SiaObjectID: strings.Repeat("11", 32), Size: 7, Status: models.RenterObjectStatusUploaded,
-		}).Error)
+		seedRenterRecord(tb, ctx, stuckKey, "11", 7, models.RenterObjectStatusUploaded)
 
 		_, _ = newTombstone("abandoned-gone", 3, 45*24*time.Hour)
 
 		pinnedUpload, pinnedKey := newTombstone("abandoned-pinned", 9, 40*24*time.Hour)
-		require.NoError(tb, ctx.DB().Create(&models.RenterObject{
-			Protocol: reclaimProtoName, Bucket: reclaimProtoName, ObjectKey: pinnedKey,
-			SiaObjectID: strings.Repeat("22", 32), Size: 9, Status: models.RenterObjectStatusUploaded,
-		}).Error)
+		seedRenterRecord(tb, ctx, pinnedKey, "22", 9, models.RenterObjectStatusUploaded)
 		require.NoError(tb, ctx.DB().Create(&models.Pin{UploadID: pinnedUpload.ID, UserID: user.ID}).Error)
 
 		_, candKey := newTombstone("abandoned-candidate", 17, 2*time.Hour)
-		require.NoError(tb, ctx.DB().Create(&models.RenterObject{
-			Protocol: reclaimProtoName, Bucket: reclaimProtoName, ObjectKey: candKey,
-			SiaObjectID: strings.Repeat("33", 32), Size: 17, Status: models.RenterObjectStatusUploaded,
-		}).Error)
+		seedRenterRecord(tb, ctx, candKey, "33", 17, models.RenterObjectStatusUploaded)
 
 		renter := coreTesting.GetMockRenterService(ctx)
 		var deleteCalls int
@@ -1028,10 +935,7 @@ func TestReclaimOrphanedUploads_ProbeCoversBeyondResolvedWall(t *testing.T) {
 			time.Now().UTC().Add(-40*24*time.Hour)).Error)
 
 		key := proto.EncodeFileName(core.NewStorageHashFromMultihash(h, 0, nil))
-		require.NoError(tb, ctx.DB().Create(&models.RenterObject{
-			Protocol: reclaimProtoName, Bucket: reclaimProtoName, ObjectKey: key,
-			SiaObjectID: strings.Repeat("44", 32), Size: 5, Status: models.RenterObjectStatusUploaded,
-		}).Error)
+		seedRenterRecord(tb, ctx, key, "44", 5, models.RenterObjectStatusUploaded)
 
 		pin := reclaimPinService(tb, ctx)
 		report, err := pin.ReclaimOrphanedUploads(context.Background())
@@ -1065,10 +969,7 @@ func TestReclaimOrphanedUploads_ProbeCursorResumesAcrossRuns(t *testing.T) {
 		hLast, err := mh.Sum([]byte("cursor-800"), mh.SHA2_256, -1)
 		require.NoError(tb, err)
 		lastKey := proto.EncodeFileName(core.NewStorageHashFromMultihash(hLast, 0, nil))
-		require.NoError(tb, ctx.DB().Create(&models.RenterObject{
-			Protocol: reclaimProtoName, Bucket: reclaimProtoName, ObjectKey: lastKey,
-			SiaObjectID: strings.Repeat("55", 32), Size: 5, Status: models.RenterObjectStatusUploaded,
-		}).Error)
+		seedRenterRecord(tb, ctx, lastKey, "55", 5, models.RenterObjectStatusUploaded)
 
 		pin := reclaimPinService(tb, ctx)
 		run1, err := pin.ReclaimOrphanedUploads(context.Background())
