@@ -471,7 +471,7 @@ func decodeSpaceSeed(space *models.RenterSpace) ([32]byte, error) {
 	return seed, nil
 }
 
-// pinAndStore pins a finalized SDK object through the account SDK (legacy path),
+// pinAndStore pins a finalized SDK object through the account SDK,
 // seals it, and persists a RenterObject row. On any failure after pinning, the
 // SDK object is deleted to prevent orphans.
 func (r *RenterService) pinAndStore(ctx context.Context, obj *sdk.Object, bucket, fileName string, hash []byte, size int64) error {
@@ -653,8 +653,8 @@ func (r *RenterService) uploadStaged(ctx context.Context, reader io.Reader, buck
 }
 
 // UploadObjectMultipart streams params.ReaderFactory through the caller's shared
-// space for params.Bucket's protocol (provisioned via EnsureSpace). The legacy
-// nil-space account path is retired; the packing loop serves only UploadObject.
+// space for params.Bucket's protocol (provisioned via EnsureSpace). The packing
+// loop serves only UploadObject.
 func (r *RenterService) UploadObjectMultipart(ctx context.Context, params *core.MultipartUploadParams) error {
 	ctx, span := core.TraceMethod(ctx, "RenterService.UploadObjectMultipart")
 	defer span.End()
@@ -702,8 +702,8 @@ func (r *RenterService) UploadObjectMultipart(ctx context.Context, params *core.
 }
 
 // uploadToSpace streams params.ReaderFactory into space via a packed upload and
-// pin on the fork's SharedSpace handle; the renter_objects row matches legacy.
-// Sealing stays account-key based, so reads/deletes need OwnerUserID provenance.
+// pin on the fork's SharedSpace handle. Sealing stays account-key based, so
+// reads/deletes need OwnerUserID provenance.
 func (r *RenterService) uploadToSpace(ctx context.Context, params *core.MultipartUploadParams, space *models.RenterSpace) error {
 	ctx, span := core.TraceMethod(ctx, "RenterService.uploadToSpace")
 	defer span.End()
@@ -722,9 +722,8 @@ func (r *RenterService) uploadToSpace(ctx context.Context, params *core.Multipar
 		return fmt.Errorf("failed to open space handle: %w", err)
 	}
 
-	// Same streaming contract as the legacy multipart path: one Add() call for
-	// the whole object; unknown size (<=0) passes max uint so the reader runs
-	// to EOF.
+	// One Add() call carries the whole object; unknown size (<=0) passes max
+	// uint so the reader runs to EOF.
 	end := uint(params.Size)
 	if params.Size <= 0 {
 		end = ^uint(0)
@@ -763,7 +762,7 @@ func (r *RenterService) uploadToSpace(ctx context.Context, params *core.Multipar
 // GetObject retrieves an object from Sia or the staging backend, depending
 // on its state. Resolution contract: user-context fetches resolve through the caller's space
 // membership. Context-free fetches read the global row and its app-key SealedData. The account
-// copy is a transitional fallback for rows without a registered space.
+// copy is the fallback for rows without a registered space.
 func (r *RenterService) GetObject(ctx context.Context, bucket string, fileName string, options core.DownloadOptions) (io.ReadCloser, error) {
 	ctx, span := core.TraceMethod(ctx, "RenterService.GetObject")
 	defer span.End()
@@ -819,7 +818,7 @@ func (r *RenterService) GetObject(ctx context.Context, bucket string, fileName s
 
 	// When the caller supplies the owner (write-once provenance from the upload
 	// row), prefer the owner's shared space for bucket's protocol. The account
-	// path remains fallback for legacy rows and callers without owner context.
+	// path remains the fallback for account-stored rows and callers without owner context.
 	if options.OwnerUserID != 0 {
 		reader, serr := r.downloadViaSpace(ctx, obj, options.OwnerUserID, bucket, dlOpts)
 		if serr == nil {

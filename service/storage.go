@@ -235,7 +235,7 @@ func (s StorageServiceDefault) UploadObject(ctx context.Context, request core.St
 		// Import is metadata-only and idempotent, so provenance stays with the
 		// original. Best-effort: a failed import warns and still returns the
 		// existing metadata — the upload must not fail for membership. Requests
-		// without user identity keep the legacy account-path behavior.
+		// without user identity take the account path.
 		if params := request.MuParams(); params != nil && params.UserID != 0 {
 			objectKey := []byte(request.Protocol().EncodeFileName(hash))
 			if importErr := s.renter.ImportObjectToSpace(ctx, params.UserID, request.Protocol().Name(), objectKey); importErr != nil {
