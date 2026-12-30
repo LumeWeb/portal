@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -928,5 +929,199 @@ func TestReclaimOrphanedUploads_MixedPageClassification(t *testing.T) {
 		var pinnedRow models.Upload
 		require.NoError(tb, ctx.DB().First(&pinnedRow, pinned.ID).Error)
 		assert.True(tb, pinnedRow.DeletedAt.Time.IsZero(), "the pinned row must be restored to visible")
+	}, reclaimPinOpts()...)
+}
+
+// TestReclaimOrphanedUploads_AbandonedProbeCountsStuckBytes pins that tombstones past the redrive
+// window with stored bytes count in Abandoned and are never deleted; pinned rows are not counted.
+func TestReclaimOrphanedUploads_AbandonedProbeCountsStuckBytes(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		proto := reclaimTestProtocol(tb)
+		user := models.User{Email: "reclaim-abandoned@example.com"}
+		require.NoError(tb, ctx.DB().Create(&user).Error)
+
+		newTombstone := func(content string, size uint64, age time.Duration) (*models.Upload, string) {
+			h, err := mh.Sum([]byte(content), mh.SHA2_256, -1)
+			require.NoError(tb, err)
+			upload := &models.Upload{UserID: user.ID, Hash: h, Protocol: reclaimProtoName, Size: size}
+			require.NoError(tb, ctx.DB().Create(upload).Error)
+			key := proto.EncodeFileName(core.NewStorageHashFromMultihash(h, 0, nil))
+			require.NoError(tb, ctx.DB().Exec("UPDATE uploads SET deleted_at = ? WHERE id = ?",
+				time.Now().UTC().Add(-age), upload.ID).Error)
+			return upload, key
+		}
+
+		_, stuckKey := newTombstone("abandoned-stuck", 7, 40*24*time.Hour)
+		require.NoError(tb, ctx.DB().Create(&models.RenterObject{
+			Protocol: reclaimProtoName, Bucket: reclaimProtoName, ObjectKey: stuckKey,
+			SiaObjectID: strings.Repeat("11", 32), Size: 7, Status: models.RenterObjectStatusUploaded,
+		}).Error)
+
+		_, _ = newTombstone("abandoned-gone", 3, 45*24*time.Hour)
+
+		pinnedUpload, pinnedKey := newTombstone("abandoned-pinned", 9, 40*24*time.Hour)
+		require.NoError(tb, ctx.DB().Create(&models.RenterObject{
+			Protocol: reclaimProtoName, Bucket: reclaimProtoName, ObjectKey: pinnedKey,
+			SiaObjectID: strings.Repeat("22", 32), Size: 9, Status: models.RenterObjectStatusUploaded,
+		}).Error)
+		require.NoError(tb, ctx.DB().Create(&models.Pin{UploadID: pinnedUpload.ID, UserID: user.ID}).Error)
+
+		_, candKey := newTombstone("abandoned-candidate", 17, 2*time.Hour)
+		require.NoError(tb, ctx.DB().Create(&models.RenterObject{
+			Protocol: reclaimProtoName, Bucket: reclaimProtoName, ObjectKey: candKey,
+			SiaObjectID: strings.Repeat("33", 32), Size: 17, Status: models.RenterObjectStatusUploaded,
+		}).Error)
+
+		renter := coreTesting.GetMockRenterService(ctx)
+		var deleteCalls int
+		renter.On("DeleteObjectForUser", mock.Anything, user.ID, reclaimProtoName, candKey).
+			Return(func(_ context.Context, _ uint, protocol, key string) error {
+				deleteCalls++
+				require.NoError(tb, ctx.DB().Unscoped().
+					Where("protocol = ? AND object_key = ?", protocol, key).
+					Delete(&models.RenterObject{}).Error)
+				return nil
+			}).Maybe()
+
+		pin := reclaimPinService(tb, ctx)
+		report, err := pin.ReclaimOrphanedUploads(context.Background())
+		require.NoError(tb, err)
+		assert.Zero(tb, report.OrphansScanned, "pass 1 finds no active zero-pin uploads")
+		assert.Equal(tb, 1, report.Abandoned, "only the old tombstone with stored bytes is abandoned")
+		assert.Equal(tb, 1, report.BytesDeleted)
+		assert.Equal(tb, 1, report.RedriveAttempted)
+		assert.Equal(tb, 1, deleteCalls, "the in-window candidate deletes; abandoned rows are never deleted")
+
+		var stuckRecords int64
+		require.NoError(tb, ctx.DB().Unscoped().Model(&models.RenterObject{}).
+			Where("object_key = ?", stuckKey).Count(&stuckRecords).Error)
+		assert.EqualValues(tb, 1, stuckRecords, "abandoned bytes stay in storage")
+
+		var pinnedRow models.Upload
+		require.NoError(tb, ctx.DB().Unscoped().First(&pinnedRow, pinnedUpload.ID).Error)
+		assert.False(tb, pinnedRow.DeletedAt.Time.IsZero(), "the pinned tombstone stays hidden; restore happens in-window only")
+	}, reclaimPinOpts()...)
+}
+
+// TestReclaimOrphanedUploads_ProbeCoversBeyondResolvedWall pins that a wall of resolved old
+// tombstones does not blind the probe: an abandonment behind it is still counted in one run.
+func TestReclaimOrphanedUploads_ProbeCoversBeyondResolvedWall(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		proto := reclaimTestProtocol(tb)
+		user := models.User{Email: "reclaim-wall@example.com"}
+		require.NoError(tb, ctx.DB().Create(&user).Error)
+
+		var wall []models.Upload
+		for i := 0; i < 250; i++ {
+			h, err := mh.Sum([]byte(fmt.Sprintf("wall-%d", i)), mh.SHA2_256, -1)
+			require.NoError(tb, err)
+			wall = append(wall, models.Upload{UserID: user.ID, Hash: h, Protocol: reclaimProtoName, Size: 5})
+		}
+		require.NoError(tb, ctx.DB().Create(&wall).Error)
+
+		// The abandoned row is created last so the shared deleted_at keeps it behind the wall in
+		// (deleted_at, id) order; a fixed first page of 200 rows would never reach it.
+		h, err := mh.Sum([]byte("behind-the-wall"), mh.SHA2_256, -1)
+		require.NoError(tb, err)
+		require.NoError(tb, ctx.DB().Create(&models.Upload{UserID: user.ID, Hash: h, Protocol: reclaimProtoName, Size: 5}).Error)
+		require.NoError(tb, ctx.DB().Exec("UPDATE uploads SET deleted_at = ?",
+			time.Now().UTC().Add(-40*24*time.Hour)).Error)
+
+		key := proto.EncodeFileName(core.NewStorageHashFromMultihash(h, 0, nil))
+		require.NoError(tb, ctx.DB().Create(&models.RenterObject{
+			Protocol: reclaimProtoName, Bucket: reclaimProtoName, ObjectKey: key,
+			SiaObjectID: strings.Repeat("44", 32), Size: 5, Status: models.RenterObjectStatusUploaded,
+		}).Error)
+
+		pin := reclaimPinService(tb, ctx)
+		report, err := pin.ReclaimOrphanedUploads(context.Background())
+		require.NoError(tb, err)
+		assert.Equal(tb, 1, report.Abandoned, "the abandonment behind the resolved wall is still found")
+		assert.Zero(tb, report.BytesDeleted, "abandoned bytes are never deleted")
+		assert.Zero(tb, report.RedriveAttempted, "no in-window tombstones exist")
+	}, reclaimPinOpts()...)
+}
+
+// TestReclaimOrphanedUploads_ProbeCursorResumesAcrossRuns pins that a backlog larger than one
+// run's scan budget continues from the keyset cursor on the next run instead of rescanning.
+func TestReclaimOrphanedUploads_ProbeCursorResumesAcrossRuns(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		proto := reclaimTestProtocol(tb)
+		user := models.User{Email: "reclaim-cursor@example.com"}
+		require.NoError(tb, ctx.DB().Create(&user).Error)
+
+		// 801 resolved tombstones exceed the per-run probe budget (4 x 200 scan pages); only the
+		// newest one still has stored bytes, so run 1 ends mid-set and run 2 must finish it.
+		var rows []models.Upload
+		for i := 0; i < 801; i++ {
+			h, err := mh.Sum([]byte(fmt.Sprintf("cursor-%d", i)), mh.SHA2_256, -1)
+			require.NoError(tb, err)
+			rows = append(rows, models.Upload{UserID: user.ID, Hash: h, Protocol: reclaimProtoName, Size: 5})
+		}
+		require.NoError(tb, ctx.DB().Create(&rows).Error)
+		require.NoError(tb, ctx.DB().Exec("UPDATE uploads SET deleted_at = ?",
+			time.Now().UTC().Add(-40*24*time.Hour)).Error)
+
+		hLast, err := mh.Sum([]byte("cursor-800"), mh.SHA2_256, -1)
+		require.NoError(tb, err)
+		lastKey := proto.EncodeFileName(core.NewStorageHashFromMultihash(hLast, 0, nil))
+		require.NoError(tb, ctx.DB().Create(&models.RenterObject{
+			Protocol: reclaimProtoName, Bucket: reclaimProtoName, ObjectKey: lastKey,
+			SiaObjectID: strings.Repeat("55", 32), Size: 5, Status: models.RenterObjectStatusUploaded,
+		}).Error)
+
+		pin := reclaimPinService(tb, ctx)
+		run1, err := pin.ReclaimOrphanedUploads(context.Background())
+		require.NoError(tb, err)
+		assert.Zero(tb, run1.Abandoned, "the first run exhausts its scan budget before the stored bytes")
+		run2, err := pin.ReclaimOrphanedUploads(context.Background())
+		require.NoError(tb, err)
+		assert.Equal(tb, 1, run2.Abandoned, "the second run resumes from the cursor and finds the last row")
+	}, reclaimPinOpts()...)
+}
+
+// TestReclaimOrphanedUploads_ConcurrentProbeRunsStayRaceFree pins that overlapping reclaim runs do
+// not race on the probe cursor: two goroutines drain an out-of-window backlog at once, both complete
+// cleanly, and neither run deletes bytes or attempts a redrive.
+func TestReclaimOrphanedUploads_ConcurrentProbeRunsStayRaceFree(t *testing.T) {
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		reclaimTestProtocol(tb)
+		user := models.User{Email: "reclaim-concurrent@example.com"}
+		require.NoError(tb, ctx.DB().Create(&user).Error)
+
+		// 601 out-of-window tombstones span four probe pages, so two concurrent runs interleave
+		// cursor loads and saves throughout the drain. No renter fixtures: the probe only scans
+		// and reports, which keeps the mock surface out of the concurrent path entirely.
+		var rows []models.Upload
+		for i := 0; i < 601; i++ {
+			h, err := mh.Sum([]byte(fmt.Sprintf("concurrent-%d", i)), mh.SHA2_256, -1)
+			require.NoError(tb, err)
+			rows = append(rows, models.Upload{UserID: user.ID, Hash: h, Protocol: reclaimProtoName, Size: 5})
+		}
+		require.NoError(tb, ctx.DB().Create(&rows).Error)
+		require.NoError(tb, ctx.DB().Exec("UPDATE uploads SET deleted_at = ?",
+			time.Now().UTC().Add(-40*24*time.Hour)).Error)
+
+		type runResult struct {
+			report service.ReclaimReport
+			err    error
+		}
+		pin := reclaimPinService(tb, ctx)
+		results := make([]runResult, 2)
+		var wg sync.WaitGroup
+		for i := 0; i < 2; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				report, err := pin.ReclaimOrphanedUploads(context.Background())
+				results[i] = runResult{report: report, err: err}
+			}(i)
+		}
+		wg.Wait()
+		for i := 0; i < 2; i++ {
+			require.NoError(tb, results[i].err, "concurrent run %d completes cleanly", i)
+			assert.Zero(tb, results[i].report.BytesDeleted, "a concurrent probe run never deletes bytes")
+			assert.Zero(tb, results[i].report.RedriveAttempted, "a concurrent probe run never attempts redrive")
+		}
 	}, reclaimPinOpts()...)
 }
