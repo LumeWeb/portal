@@ -957,29 +957,42 @@ func (r *RenterService) deleteObject(ctx context.Context, ownerUserID uint, buck
 		}
 	}
 
-	// Copy-scoped delete: remove this caller's copy first. The ledger row outlives every
-	// reference to its content, so a delete stopped by the guard below must still have removed
-	// the caller's own copy. Prefer the owner's space when provenance is available, fall back
-	// to the account path (legacy copies are retained by the migration job; pre-backfill rows
-	// live only there). Backing failure stays warn-only.
-	if siaObj.SiaObjectID != "" {
-		if err := r.deleteBacking(ctx, ownerUserID, bucket, siaObjID); err != nil {
-			r.Logger().Warn("failed to delete object from SDK",
-				zap.String("siaObjectID", siaObj.SiaObjectID),
-				zap.Error(err),
-			)
-		}
-	}
-
-	// Reference guard: while any reference remains, the row and the shared bytes outlive this
-	// caller's copy; references-remaining is success, not an error. Without content provenance
-	// the guard cannot run and the delete proceeds unconditionally (pre-guard behavior).
+	// Reference guard runs before any byte is destroyed. A delete that targets the owner's own
+	// space copy may remove it while references remain; shared account-path bytes (owner 0, or
+	// no registry row for the owner) are the same artifact every dedup user reads and must
+	// survive. Without provenance the guard cannot run and the delete proceeds unconditionally.
 	if len(contentHash) > 0 {
 		refs, err := r.countLiveContentReferences(ctx, bucket, contentHash)
 		if err != nil {
 			return fmt.Errorf("failed to check content references for %q: %w", fileName, err)
 		}
 		if refs > 0 {
+			shared := ownerUserID == 0
+			if !shared {
+				space, serr := r.findSpaceRow(ctx, ownerUserID, bucket)
+				if serr != nil {
+					return fmt.Errorf("failed to look up space row for user %d protocol %q: %w", ownerUserID, bucket, serr)
+				}
+				shared = space == nil
+			}
+			if shared {
+				r.Logger().Debug("content still referenced; shared account bytes untouched",
+					zap.String("protocol", bucket),
+					zap.String("objectKey", fileName),
+					zap.Int64("references", refs),
+				)
+				return nil
+			}
+			// Copy-scoped success: this caller's space copy goes, the ledger row outlives
+			// every reference and stays untouched. Backing failure stays warn-only.
+			if siaObj.SiaObjectID != "" {
+				if err := r.deleteBacking(ctx, ownerUserID, bucket, siaObjID); err != nil {
+					r.Logger().Warn("failed to delete object from SDK",
+						zap.String("siaObjectID", siaObj.SiaObjectID),
+						zap.Error(err),
+					)
+				}
+			}
 			r.Logger().Debug("content still referenced; ledger row retained",
 				zap.String("protocol", bucket),
 				zap.String("objectKey", fileName),
@@ -1005,13 +1018,22 @@ func (r *RenterService) deleteObject(ctx context.Context, ownerUserID uint, buck
 		return fmt.Errorf("cannot delete object %s/%s: state changed during delete (was %s)", bucket, fileName, siaObj.Status)
 	}
 
-	// Zero references remain: hard-delete the ledger row. The caller's copy already went above
-	// with warn-only failure handling, so a failed row delete stays re-surfacable by the
-	// reclaim redrive pass.
+	// Zero references remain (or no provenance): delete the ledger row before the stored bytes,
+	// so a CAS loss above leaves everything intact and a failed row delete stays re-surfacable
+	// by the reclaim redrive pass with the bytes still present.
 	if err := db.RetryableComponentLock(r, func(db *gorm.DB) *gorm.DB {
 		return db.WithContext(ctx).Unscoped().Delete(siaObj)
 	}); err != nil {
 		return fmt.Errorf("failed to delete sia_object record: %w", err)
+	}
+
+	if siaObj.SiaObjectID != "" {
+		if err := r.deleteBacking(ctx, ownerUserID, bucket, siaObjID); err != nil {
+			r.Logger().Warn("failed to delete object from SDK",
+				zap.String("siaObjectID", siaObj.SiaObjectID),
+				zap.Error(err),
+			)
+		}
 	}
 
 	// If staged, delete from staging backend.

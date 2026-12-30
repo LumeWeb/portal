@@ -462,9 +462,9 @@ func (s StorageServiceDefault) DeleteObjectProof(ctx context.Context, protocol c
 	defer span.End()
 
 	return core.MetricTrack(storageMetrics.DeleteDuration, storageMetrics.DeleteErrors, func() error {
-		// Provenance is the underlying content hash; proof-key rows carry sealed proof bytes and
-		// cannot resolve proof-upload provenance from this entry point.
-		return deleteWithProvenance(ctx, s.renter, 0, protocol.Name(), s.getProofPath(protocol, objectHash), objectHash.Multihash())
+		// Proof keys are not the artifact uploads and pins reference, so the content-hash guard
+		// does not apply to them; delete the proof object directly.
+		return s.renter.DeleteObject(ctx, protocol.Name(), s.getProofPath(protocol, objectHash))
 	})
 }
 

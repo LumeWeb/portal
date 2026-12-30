@@ -48,9 +48,9 @@ func ledgerSpace(tb coreTesting.TB, ctx coreTesting.TestContext, mockSDK *svcTes
 	return handle
 }
 
-// TestLedgerDelete_SharedReference_RowSurvives: two users reference one CID; deleting A's copy
-// leaves the ledger row at uploaded and B untouched, and B's re-import succeeds through the
-// idempotent path.
+// TestLedgerDelete_SharedReference_RowSurvives: A releases its own reference so B's pin is the
+// only survivor; deleting A's copy leaves the ledger row at uploaded and B untouched, and B's
+// re-import succeeds through the idempotent path.
 func TestLedgerDelete_SharedReference_RowSurvives(t *testing.T) {
 	slabSize := int64(1024)
 	renter, mockSDK, _, opt := withRenterServiceAndMocks(slabSize)
@@ -67,8 +67,14 @@ func TestLedgerDelete_SharedReference_RowSurvives(t *testing.T) {
 
 		upload := &models.Upload{UserID: userA.ID, Hash: hash, Protocol: reclaimProtoName, Size: 10}
 		require.NoError(tb, ctx.DB().Create(upload).Error)
-		require.NoError(tb, ctx.DB().Create(&models.Pin{UploadID: upload.ID, UserID: userA.ID}).Error)
+		pinA := &models.Pin{UploadID: upload.ID, UserID: userA.ID}
+		require.NoError(tb, ctx.DB().Create(pinA).Error)
 		require.NoError(tb, ctx.DB().Create(&models.Pin{UploadID: upload.ID, UserID: userB.ID}).Error)
+
+		// Release A's own reference so B's pin is the only surviving one; the row must stay
+		// alive on cross-user references alone.
+		require.NoError(tb, ctx.DB().Delete(pinA).Error)
+		require.NoError(tb, ctx.DB().Delete(upload).Error)
 
 		insertImportableObject(tb, ctx, objectKey)
 
@@ -155,5 +161,33 @@ func TestLedgerImport_MissingRow_FailsClosed(t *testing.T) {
 		err := renter.ImportObjectToSpace(context.Background(), userB.ID, reclaimProtoName, []byte(objectKey))
 		assert.True(tb, core.IsRenterErrorType(err, core.ErrKeyRenterObjectNotImportable),
 			"missing row with no reconstruction source must fail closed")
+	}, opt)
+}
+
+// TestLedgerDelete_AccountPath_BytesSurviveWhileReferenced: an owner-0 delete consults the
+// guard and, while references remain, leaves the shared account bytes and the ledger row alone.
+func TestLedgerDelete_AccountPath_BytesSurviveWhileReferenced(t *testing.T) {
+	slabSize := int64(1024)
+	renter, mockSDK, _, opt := withRenterServiceAndMocks(slabSize)
+
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		proto := reclaimTestProtocol(tb)
+		hash := reclaimTestMultihash(tb)
+		objectKey := proto.EncodeFileName(core.NewStorageHashFromMultihash(hash, 0, nil))
+
+		userB := models.User{Email: "ledger-account-b@example.com"}
+		require.NoError(tb, ctx.DB().Create(&userB).Error)
+		upload := &models.Upload{UserID: userB.ID, Hash: hash, Protocol: reclaimProtoName, Size: 10}
+		require.NoError(tb, ctx.DB().Create(upload).Error)
+		require.NoError(tb, ctx.DB().Create(&models.Pin{UploadID: upload.ID, UserID: userB.ID}).Error)
+
+		insertImportableObject(tb, ctx, objectKey)
+
+		require.NoError(tb, renter.DeleteObjectWithProvenance(context.Background(), 0, reclaimProtoName, objectKey, hash))
+
+		assert.Empty(tb, mockSDK.DeletedObjs, "shared account bytes must survive while referenced")
+		var row models.RenterObject
+		require.NoError(tb, ctx.DB().Where("protocol = ? AND object_key = ?", reclaimProtoName, objectKey).First(&row).Error)
+		assert.Equal(tb, models.RenterObjectStatusUploaded, row.Status, "ledger row must survive at uploaded")
 	}, opt)
 }
