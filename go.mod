@@ -244,4 +244,4 @@ require (
 	modernc.org/sqlite v1.57.0 // indirect
 )
 
-replace go.sia.tech/siastorage => github.com/LumeWeb/sia-storage-go v0.0.0-20261227102629-191c1fe07e25
+replace go.sia.tech/siastorage => github.com/LumeWeb/sia-storage-go v0.0.0-20261214132139-760a8bad91bd
