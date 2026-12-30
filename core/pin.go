@@ -45,15 +45,21 @@ type PinService interface {
 	PinByID(ctx context.Context, uploadId uint, userId uint, protocolData any) error
 
 	// UploadPinnedGlobal checks if the upload with the given hash is pinned globally.
+	// Active pins are the single source of truth for reference checks (no independent
+	// counters): true means at least one active pin row exists for the hash.
 	UploadPinnedGlobal(ctx context.Context, hash StorageHash) (bool, error)
 
-	// UploadPinnedByUser checks if the upload with the given hash is pinned by the specified user.
+	// UploadPinnedByUser checks if the upload with the given hash is pinned by the
+	// specified user; userId 0 means any user. Active pins only.
 	UploadPinnedByUser(ctx context.Context, hash StorageHash, userId uint) (bool, error)
 
-	// GetAllPinsByHash retrieves all pins for a given hash across all users.
+	// GetAllPinsByHash retrieves all ACTIVE pins for a given hash across all users —
+	// the canonical authority for "does any account hold an active pin on this
+	// CID/hash?" (len > 0 means referenced). Soft-deleted rows are excluded by GORM's
+	// default scope; pins are hard-deleted on unpin, so deleted_at rarely matters.
 	GetAllPinsByHash(ctx context.Context, hash StorageHash) ([]*models.Pin, error)
 
-	// GetPinsByUploadID retrieves the list of pins for the given upload ID.
+	// GetPinsByUploadID retrieves the list of ACTIVE pins for the given upload ID.
 	GetPinsByUploadID(ctx context.Context, uploadID uint) ([]*models.Pin, error)
 
 	// CreatePin creates a new pin or returns an existing one.

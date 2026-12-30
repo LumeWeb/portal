@@ -156,8 +156,11 @@ func (m *UploadServiceDefault) DeleteUpload(ctx context.Context, protocol string
 		uploadMetrics.UploadDuration.WithLabelValues(uploadMetrics.LabelOpDelete),
 		uploadMetrics.UploadFailed.WithLabelValues(uploadMetrics.LabelOpDelete),
 		func() error {
-			// Count remaining pins and delete in a single transaction so the
-			// reference check and the delete are atomic.
+			// Count remaining pins and tombstone the upload in one transaction so the
+			// reference check and the delete are atomic. The count answers the same
+			// question as the canonical pin helpers (active pins only, GORM default
+			// scope; see PinServiceDefault.GetAllPinsByHash). Upload rows are tombstoned
+			// (soft-deleted) only, never hard-deleted portal-side.
 			var stillReferenced bool
 			if err := db.RetryableComponentTransaction(m, ctx, func(tx *gorm.DB) *gorm.DB {
 				if err := tx.Model(&models.Upload{}).Where(&upload).First(&upload).Error; err != nil {
