@@ -191,3 +191,55 @@ func TestLedgerDelete_AccountPath_BytesSurviveWhileReferenced(t *testing.T) {
 		assert.Equal(tb, models.RenterObjectStatusUploaded, row.Status, "ledger row must survive at uploaded")
 	}, opt)
 }
+
+// TestLedgerDelete_OwnReferenceCopyScoped_ThenReleaseGcsRow walks the repair-shaped lifecycle.
+// While the caller's own upload and pin remain, a provenance delete stays copy-scoped.
+// After every reference is released, the next delete hard-deletes the row and re-import fails closed.
+func TestLedgerDelete_OwnReferenceCopyScoped_ThenReleaseGcsRow(t *testing.T) {
+	slabSize := int64(1024)
+	renter, mockSDK, _, opt := withRenterServiceAndMocks(slabSize)
+
+	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
+		proto := reclaimTestProtocol(tb)
+		hash := reclaimTestMultihash(tb)
+		objectKey := proto.EncodeFileName(core.NewStorageHashFromMultihash(hash, 0, nil))
+
+		user := models.User{Email: "ledger-lifecycle@example.com"}
+		require.NoError(tb, ctx.DB().Create(&user).Error)
+
+		upload := &models.Upload{UserID: user.ID, Hash: hash, Protocol: reclaimProtoName, Size: 10}
+		require.NoError(tb, ctx.DB().Create(upload).Error)
+		pin := &models.Pin{UploadID: upload.ID, UserID: user.ID}
+		require.NoError(tb, ctx.DB().Create(pin).Error)
+
+		insertImportableObject(tb, ctx, objectKey)
+		handle := ledgerSpace(tb, ctx, mockSDK, user.ID, ledgerSeedA)
+
+		// Phase 1: the caller's own upload and pin still count as references, so the delete is
+		// copy-scoped: their space copy goes and the row stays at uploaded.
+		require.NoError(tb, renter.DeleteObjectWithProvenance(context.Background(), user.ID, reclaimProtoName, objectKey, hash))
+		assert.Equal(tb, []types.Hash256{ledgerObjectID(0xab)}, handle.DeletedIDs,
+			"the caller's space copy must be removed while own references remain")
+		var row models.RenterObject
+		require.NoError(tb, ctx.DB().Where("protocol = ? AND object_key = ?", reclaimProtoName, objectKey).First(&row).Error)
+		assert.Equal(tb, models.RenterObjectStatusUploaded, row.Status, "own active reference must keep the ledger row alive")
+
+		// Phase 2: release every reference (reclaim shape: tombstoned upload, no pins), then delete
+		// again; zero references hard-delete the row and invoke backing deletion once more.
+		require.NoError(tb, ctx.DB().Delete(pin).Error)
+		require.NoError(tb, ctx.DB().Delete(upload).Error)
+
+		require.NoError(tb, renter.DeleteObjectWithProvenance(context.Background(), user.ID, reclaimProtoName, objectKey, hash))
+		assert.Equal(tb, []types.Hash256{ledgerObjectID(0xab), ledgerObjectID(0xab)}, handle.DeletedIDs,
+			"the zero-reference tail must invoke backing deletion again")
+		var rows int64
+		require.NoError(tb, ctx.DB().Unscoped().Model(&models.RenterObject{}).
+			Where("protocol = ? AND object_key = ?", reclaimProtoName, objectKey).Count(&rows).Error)
+		assert.Zero(tb, rows, "zero-reference delete must hard-delete the ledger row")
+
+		// Phase 3: with the row gone there is no reconstruction source; import fails closed.
+		err := renter.ImportObjectToSpace(context.Background(), user.ID, reclaimProtoName, []byte(objectKey))
+		assert.True(tb, core.IsRenterErrorType(err, core.ErrKeyRenterObjectNotImportable),
+			"re-import after the row is gone must fail closed")
+	}, opt)
+}
