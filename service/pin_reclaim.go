@@ -141,6 +141,12 @@ func (p *PinServiceDefault) ScheduleJobs(ctx context.Context, crn core.CronServi
 	return nil
 }
 
+// reclaimRunError joins a pass-level failure with the run's accumulated candidate failures so
+// one surfaced error carries both.
+func reclaimRunError(what string, err error, failures []error) error {
+	return errors.Join(fmt.Errorf("%s: %w", what, err), errors.Join(failures...))
+}
+
 // ReclaimOrphanedUploads runs one global-zero reclaim pass in two phases. Pass 1 sweeps active
 // uploads with zero pins anywhere, tombstoning each via a winner-takes-all CAS that re-counts
 // pins inside the tx, then deletes bytes through the renter path after verifying the global
@@ -225,9 +231,7 @@ func (p *PinServiceDefault) ReclaimOrphanedUploads(ctx context.Context) (Reclaim
 				Find(&tombstoned)
 		})
 		if err != nil {
-			return report, errors.Join(
-				fmt.Errorf("failed to scan tombstoned uploads for redrive: %w", err),
-				errors.Join(failures...))
+			return report, reclaimRunError("failed to scan tombstoned uploads for redrive", err, failures)
 		}
 		if len(tombstoned) == 0 {
 			break
@@ -235,9 +239,7 @@ func (p *PinServiceDefault) ReclaimOrphanedUploads(ctx context.Context) (Reclaim
 
 		skips, err := p.classifyRedrivePage(ctx, tombstoned)
 		if err != nil {
-			return report, errors.Join(
-				fmt.Errorf("failed to classify redrive page: %w", err),
-				errors.Join(failures...))
+			return report, reclaimRunError("failed to classify redrive page", err, failures)
 		}
 
 		for i := range tombstoned {
@@ -274,9 +276,7 @@ func (p *PinServiceDefault) ReclaimOrphanedUploads(ctx context.Context) (Reclaim
 	}
 
 	if err := p.probeAbandonedTombstones(ctx, windowStart, &report); err != nil {
-		return report, errors.Join(
-			fmt.Errorf("failed to probe abandoned tombstones: %w", err),
-			errors.Join(failures...))
+		return report, reclaimRunError("failed to probe abandoned tombstones", err, failures)
 	}
 
 	if len(failures) > 0 {
