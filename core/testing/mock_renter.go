@@ -285,9 +285,16 @@ func (h *MockRenterService) ImportObjectToSpace(_ context.Context, _ uint, _ str
 	return fmt.Errorf("ImportObjectToSpace is not implemented on the mock RenterService")
 }
 
-// SpaceObjectExists mocks the SpaceObjectExists method. The mock has no
+// ObjectExistsInSpace mocks the ObjectExistsInSpace method. The mock has no
 // shared-space backing, so it reports unimplemented; tests that need space
 // behavior use the real RenterService with a mocked indexd.SDK instead.
-func (h *MockRenterService) SpaceObjectExists(_ context.Context, _ uint, _ string, _ []byte) (bool, error) {
-	return false, fmt.Errorf("SpaceObjectExists is not implemented on the mock RenterService")
+func (h *MockRenterService) ObjectExistsInSpace(_ context.Context, _ uint, _ string, _ []byte) (bool, error) {
+	return false, fmt.Errorf("ObjectExistsInSpace is not implemented on the mock RenterService")
+}
+
+// ObjectsExistInSpace mocks the ObjectsExistInSpace method. The mock has no
+// shared-space backing, so it reports unimplemented; tests that need space
+// behavior use the real RenterService with a mocked indexd.SDK instead.
+func (h *MockRenterService) ObjectsExistInSpace(_ context.Context, _ uint, _ string, _ [][]byte) ([]bool, error) {
+	return nil, fmt.Errorf("ObjectsExistInSpace is not implemented on the mock RenterService")
 }
