@@ -1728,13 +1728,17 @@ func (r *RenterService) findSiaObjectsByKeys(ctx context.Context, protocol strin
 	for start := 0; start < len(keys); start += renterKeyLookupChunk {
 		end := min(start+renterKeyLookupChunk, len(keys))
 		chunk := keys[start:end]
+		// Find truncates its destination slice on every call, so each chunk scans into a
+		// local slice that is then accumulated into rows.
+		var chunkRows []models.RenterObject
 		if err := db.RetryableComponentLock(r, func(db *gorm.DB) *gorm.DB {
 			return db.WithContext(ctx).Model(&models.RenterObject{}).
 				Where("protocol = ? AND object_key IN ?", protocol, chunk).
-				Find(&rows)
+				Find(&chunkRows)
 		}); err != nil {
 			return nil, err
 		}
+		rows = append(rows, chunkRows...)
 	}
 
 	byKey := make(map[string]*models.RenterObject, len(rows))

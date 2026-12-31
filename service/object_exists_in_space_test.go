@@ -384,17 +384,25 @@ func TestObjectsExistInSpace_EmptyKeys_NoWork(t *testing.T) {
 	}, opt)
 }
 
-// TestObjectsExistInSpace_LargeKeySlice_AllKeysGetVerdicts proves a key slice spanning several
-// query chunks is accepted without cap or validation errors and every key still receives its
-// own verdict.
-func TestObjectsExistInSpace_LargeKeySlice_AllKeysGetVerdicts(t *testing.T) {
+// TestObjectsExistInSpace_LargeKeySlice_ChunksAccumulateVerdicts proves that ledger rows from
+// every chunk survive a batch spanning several chunks: rows seeded in an earlier chunk and in
+// the last chunk both resolve, and keys without rows report absent.
+func TestObjectsExistInSpace_LargeKeySlice_ChunksAccumulateVerdicts(t *testing.T) {
 	slabSize := int64(1024)
 	renter, mockSDK, _, opt := withRenterServiceAndMocks(slabSize)
 
 	coreTesting.RunTestCaseWithDB(t, func(tb coreTesting.TB, ctx coreTesting.TestContext) {
 		insertSpaceRow(tb, ctx, 1, "sia", importSeedUser1)
+		insertLedgerRowWithID(tb, ctx, "chunk-600.dat", batchIDPresent)
+		insertLedgerRowWithID(tb, ctx, "chunk-1000.dat", batchIDPresent)
 		mockSDK.SpaceHandlesBySeed = map[[32]byte]indexd.SpaceHandle{
-			importSeedUser1: &recordingSpaceHandle{MockSpaceHandle: svcTesting.MockSpaceHandle{}},
+			importSeedUser1: &recordingSpaceHandle{
+				MockSpaceHandle: svcTesting.MockSpaceHandle{
+					Objects: map[types.Hash256]*sdk.Object{
+						fixtureObjectID(tb, batchIDPresent): sdk.NewEmptyObject(),
+					},
+				},
+			},
 		}
 
 		keyCount := 1001 // spans the 500-key query chunk boundary
@@ -405,8 +413,13 @@ func TestObjectsExistInSpace_LargeKeySlice_AllKeysGetVerdicts(t *testing.T) {
 		results, err := renter.ObjectsExistInSpace(context.Background(), 1, "sia", objectKeys)
 		require.NoError(tb, err)
 		assert.Len(tb, results, keyCount)
-		for _, present := range results {
-			assert.False(tb, present, "no ledger rows means every key is absent")
+		assert.True(tb, results[600], "a row in an earlier chunk must survive accumulation")
+		assert.True(tb, results[1000], "a row in the last chunk must resolve")
+		for i, present := range results {
+			if i == 600 || i == 1000 {
+				continue
+			}
+			assert.False(tb, present, "keys without ledger rows report absent")
 		}
 	}, opt)
 }
