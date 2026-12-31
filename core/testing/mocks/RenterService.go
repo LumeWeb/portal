@@ -813,6 +813,81 @@ func (_c *MockRenterService_Logger_Call) RunAndReturn(run func() *core.Logger) *
 	return _c
 }
 
+// ObjectExistsInSpace provides a mock function for the type MockRenterService
+func (_mock *MockRenterService) ObjectExistsInSpace(ctx context.Context, userID uint, protocol string, objectKey []byte) (bool, error) {
+	ret := _mock.Called(ctx, userID, protocol, objectKey)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ObjectExistsInSpace")
+	}
+
+	var r0 bool
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, uint, string, []byte) (bool, error)); ok {
+		return returnFunc(ctx, userID, protocol, objectKey)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, uint, string, []byte) bool); ok {
+		r0 = returnFunc(ctx, userID, protocol, objectKey)
+	} else {
+		r0 = ret.Get(0).(bool)
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, uint, string, []byte) error); ok {
+		r1 = returnFunc(ctx, userID, protocol, objectKey)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockRenterService_ObjectExistsInSpace_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ObjectExistsInSpace'
+type MockRenterService_ObjectExistsInSpace_Call struct {
+	*mock.Call
+}
+
+// ObjectExistsInSpace is a helper method to define mock.On call
+//   - ctx context.Context, userID uint, protocol string, objectKey []byte
+func (_e *MockRenterService_Expecter) ObjectExistsInSpace(ctx interface{}, userID interface{}, protocol interface{}, objectKey interface{}) *MockRenterService_ObjectExistsInSpace_Call {
+	return &MockRenterService_ObjectExistsInSpace_Call{Call: _e.mock.On("ObjectExistsInSpace", ctx, userID, protocol, objectKey)}
+}
+
+func (_c *MockRenterService_ObjectExistsInSpace_Call) Run(run func(ctx context.Context, userID uint, protocol string, objectKey []byte)) *MockRenterService_ObjectExistsInSpace_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 uint
+		if args[1] != nil {
+			arg1 = args[1].(uint)
+		}
+		var arg2 string
+		if args[2] != nil {
+			arg2 = args[2].(string)
+		}
+		var arg3 []byte
+		if args[3] != nil {
+			arg3 = args[3].([]byte)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+			arg3,
+		)
+	})
+	return _c
+}
+
+func (_c *MockRenterService_ObjectExistsInSpace_Call) Return(b bool, err error) *MockRenterService_ObjectExistsInSpace_Call {
+	_c.Call.Return(b, err)
+	return _c
+}
+
+func (_c *MockRenterService_ObjectExistsInSpace_Call) RunAndReturn(run func(ctx context.Context, userID uint, protocol string, objectKey []byte) (bool, error)) *MockRenterService_ObjectExistsInSpace_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // ObjectStored provides a mock function for the type MockRenterService
 func (_mock *MockRenterService) ObjectStored(ctx context.Context, protocol string, objectKey []byte) (bool, error) {
 	ret := _mock.Called(ctx, protocol, objectKey)
@@ -881,6 +956,83 @@ func (_c *MockRenterService_ObjectStored_Call) Return(b bool, err error) *MockRe
 }
 
 func (_c *MockRenterService_ObjectStored_Call) RunAndReturn(run func(ctx context.Context, protocol string, objectKey []byte) (bool, error)) *MockRenterService_ObjectStored_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// ObjectsExistInSpace provides a mock function for the type MockRenterService
+func (_mock *MockRenterService) ObjectsExistInSpace(ctx context.Context, userID uint, protocol string, objectKeys [][]byte) ([]bool, error) {
+	ret := _mock.Called(ctx, userID, protocol, objectKeys)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ObjectsExistInSpace")
+	}
+
+	var r0 []bool
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, uint, string, [][]byte) ([]bool, error)); ok {
+		return returnFunc(ctx, userID, protocol, objectKeys)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, uint, string, [][]byte) []bool); ok {
+		r0 = returnFunc(ctx, userID, protocol, objectKeys)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]bool)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, uint, string, [][]byte) error); ok {
+		r1 = returnFunc(ctx, userID, protocol, objectKeys)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockRenterService_ObjectsExistInSpace_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ObjectsExistInSpace'
+type MockRenterService_ObjectsExistInSpace_Call struct {
+	*mock.Call
+}
+
+// ObjectsExistInSpace is a helper method to define mock.On call
+//   - ctx context.Context, userID uint, protocol string, objectKeys [][]byte
+func (_e *MockRenterService_Expecter) ObjectsExistInSpace(ctx interface{}, userID interface{}, protocol interface{}, objectKeys interface{}) *MockRenterService_ObjectsExistInSpace_Call {
+	return &MockRenterService_ObjectsExistInSpace_Call{Call: _e.mock.On("ObjectsExistInSpace", ctx, userID, protocol, objectKeys)}
+}
+
+func (_c *MockRenterService_ObjectsExistInSpace_Call) Run(run func(ctx context.Context, userID uint, protocol string, objectKeys [][]byte)) *MockRenterService_ObjectsExistInSpace_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 uint
+		if args[1] != nil {
+			arg1 = args[1].(uint)
+		}
+		var arg2 string
+		if args[2] != nil {
+			arg2 = args[2].(string)
+		}
+		var arg3 [][]byte
+		if args[3] != nil {
+			arg3 = args[3].([][]byte)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+			arg3,
+		)
+	})
+	return _c
+}
+
+func (_c *MockRenterService_ObjectsExistInSpace_Call) Return(bools []bool, err error) *MockRenterService_ObjectsExistInSpace_Call {
+	_c.Call.Return(bools, err)
+	return _c
+}
+
+func (_c *MockRenterService_ObjectsExistInSpace_Call) RunAndReturn(run func(ctx context.Context, userID uint, protocol string, objectKeys [][]byte) ([]bool, error)) *MockRenterService_ObjectsExistInSpace_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -1183,81 +1335,6 @@ func (_c *MockRenterService_SlabSize_Call) Return(v uint64, err error) *MockRent
 }
 
 func (_c *MockRenterService_SlabSize_Call) RunAndReturn(run func(ctx context.Context) (uint64, error)) *MockRenterService_SlabSize_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
-// SpaceObjectExists provides a mock function for the type MockRenterService
-func (_mock *MockRenterService) SpaceObjectExists(ctx context.Context, userID uint, protocol string, objectKey []byte) (bool, error) {
-	ret := _mock.Called(ctx, userID, protocol, objectKey)
-
-	if len(ret) == 0 {
-		panic("no return value specified for SpaceObjectExists")
-	}
-
-	var r0 bool
-	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, uint, string, []byte) (bool, error)); ok {
-		return returnFunc(ctx, userID, protocol, objectKey)
-	}
-	if returnFunc, ok := ret.Get(0).(func(context.Context, uint, string, []byte) bool); ok {
-		r0 = returnFunc(ctx, userID, protocol, objectKey)
-	} else {
-		r0 = ret.Get(0).(bool)
-	}
-	if returnFunc, ok := ret.Get(1).(func(context.Context, uint, string, []byte) error); ok {
-		r1 = returnFunc(ctx, userID, protocol, objectKey)
-	} else {
-		r1 = ret.Error(1)
-	}
-	return r0, r1
-}
-
-// MockRenterService_SpaceObjectExists_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'SpaceObjectExists'
-type MockRenterService_SpaceObjectExists_Call struct {
-	*mock.Call
-}
-
-// SpaceObjectExists is a helper method to define mock.On call
-//   - ctx context.Context, userID uint, protocol string, objectKey []byte
-func (_e *MockRenterService_Expecter) SpaceObjectExists(ctx interface{}, userID interface{}, protocol interface{}, objectKey interface{}) *MockRenterService_SpaceObjectExists_Call {
-	return &MockRenterService_SpaceObjectExists_Call{Call: _e.mock.On("SpaceObjectExists", ctx, userID, protocol, objectKey)}
-}
-
-func (_c *MockRenterService_SpaceObjectExists_Call) Run(run func(ctx context.Context, userID uint, protocol string, objectKey []byte)) *MockRenterService_SpaceObjectExists_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 context.Context
-		if args[0] != nil {
-			arg0 = args[0].(context.Context)
-		}
-		var arg1 uint
-		if args[1] != nil {
-			arg1 = args[1].(uint)
-		}
-		var arg2 string
-		if args[2] != nil {
-			arg2 = args[2].(string)
-		}
-		var arg3 []byte
-		if args[3] != nil {
-			arg3 = args[3].([]byte)
-		}
-		run(
-			arg0,
-			arg1,
-			arg2,
-			arg3,
-		)
-	})
-	return _c
-}
-
-func (_c *MockRenterService_SpaceObjectExists_Call) Return(b bool, err error) *MockRenterService_SpaceObjectExists_Call {
-	_c.Call.Return(b, err)
-	return _c
-}
-
-func (_c *MockRenterService_SpaceObjectExists_Call) RunAndReturn(run func(ctx context.Context, userID uint, protocol string, objectKey []byte) (bool, error)) *MockRenterService_SpaceObjectExists_Call {
 	_c.Call.Return(run)
 	return _c
 }

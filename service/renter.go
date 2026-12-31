@@ -1398,7 +1398,7 @@ func (r *RenterService) migrateUploadToSpace(ctx context.Context, upload *models
 
 // importableSealedObject reports obj's sealed record when it can be reconstructed for
 // import: uploaded status with a payload that parses. A corrupt payload reports false so
-// callers fall back to upload; ObjectStored shares it, so the probe cannot drift.
+// callers fall back to upload; ObjectStored shares it, so its verdict cannot drift.
 func importableSealedObject(obj *models.RenterObject) (sdk.SealedObject, bool) {
 	if obj == nil || obj.Status != models.RenterObjectStatusUploaded || len(obj.SealedData) == 0 {
 		return sdk.SealedObject{}, false
@@ -1506,11 +1506,33 @@ func (r *RenterService) ObjectStored(ctx context.Context, protocol string, objec
 	return stored, nil
 }
 
-// SpaceObjectExists reports whether (protocol, objectKey) is already pinned into userID's
-// space. Read-only: it resolves the ledger row to its Sia object ID and probes the member
-// handle; probe errors report absent so callers fall back to fetch or import.
-func (r *RenterService) SpaceObjectExists(ctx context.Context, userID uint, protocol string, objectKey []byte) (bool, error) {
-	ctx, span := core.TraceMethod(ctx, "RenterService.SpaceObjectExists")
+// openUserSpaceHandle resolves userID's space row for protocol and opens its handle. It never
+// provisions: no registry row yields (nil, false, nil). Seed decode and handle-open failures
+// surface so each caller decides how to report them.
+func (r *RenterService) openUserSpaceHandle(ctx context.Context, userID uint, protocol string) (indexd.SpaceHandle, bool, error) {
+	space, err := r.findSpaceRow(ctx, userID, protocol) // never provisions
+	if err != nil {
+		return nil, false, err
+	}
+	if space == nil {
+		return nil, false, nil
+	}
+	seed, err := decodeSpaceSeed(space)
+	if err != nil {
+		return nil, false, err
+	}
+	handle, err := r.sdk.SharedSpace(ctx, seed)
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to open space handle: %w", err)
+	}
+	return handle, true, nil
+}
+
+// ObjectExistsInSpace reports whether (protocol, objectKey) is already pinned into userID's
+// space. Read-only: it resolves the ledger row to its Sia object ID and checks the member
+// handle; lookup errors report absent so callers fall back to fetch or import.
+func (r *RenterService) ObjectExistsInSpace(ctx context.Context, userID uint, protocol string, objectKey []byte) (bool, error) {
+	ctx, span := core.TraceMethod(ctx, "RenterService.ObjectExistsInSpace")
 	defer span.End()
 	span.SetAttributes(
 		attribute.Int64("renter.userID", int64(userID)),
@@ -1521,10 +1543,11 @@ func (r *RenterService) SpaceObjectExists(ctx context.Context, userID uint, prot
 		return false, err
 	}
 
-	siaObj, err := r.findSiaObject(ctx, protocol, string(objectKey))
+	rows, err := r.findSiaObjectsByKeys(ctx, protocol, [][]byte{objectKey})
 	if err != nil {
 		return false, fmt.Errorf("failed to look up renter_objects row: %w", err)
 	}
+	siaObj := rows[string(objectKey)]
 	if siaObj == nil || siaObj.SiaObjectID == "" {
 		// No ledger row, or staged (not pinned anywhere yet): cannot be in a space.
 		return false, nil
@@ -1534,31 +1557,85 @@ func (r *RenterService) SpaceObjectExists(ctx context.Context, userID uint, prot
 		return false, fmt.Errorf("invalid sia object id for %q: %w", string(objectKey), err)
 	}
 
-	space, err := r.findSpaceRow(ctx, userID, protocol) // never provisions
+	handle, ok, err := r.openUserSpaceHandle(ctx, userID, protocol)
 	if err != nil {
 		return false, err
 	}
-	if space == nil {
-		return false, nil // user has no space for this protocol -> absent
+	if !ok {
+		return false, nil // user has no space for this protocol: absent
 	}
-	seed, err := decodeSpaceSeed(space)
+	return r.spaceObjectPresent(ctx, userID, protocol, objectKey, types.Hash256(idBytes), handle), nil
+}
+
+// ObjectsExistInSpace reports which of objectKeys are already pinned into userID's space; the
+// result slice parallels objectKeys. Read-only, never provisions: one ledger query and one
+// space handle per call; per-key misses and lookup errors report false for that key only.
+func (r *RenterService) ObjectsExistInSpace(ctx context.Context, userID uint, protocol string, objectKeys [][]byte) ([]bool, error) {
+	ctx, span := core.TraceMethod(ctx, "RenterService.ObjectsExistInSpace")
+	defer span.End()
+	span.SetAttributes(
+		attribute.Int64("renter.userID", int64(userID)),
+		attribute.String("renter.protocol", protocol),
+		attribute.Int("renter.objectCount", len(objectKeys)),
+	)
+
+	results := make([]bool, len(objectKeys))
+	if len(objectKeys) == 0 {
+		// Nothing to check: no ledger, registry, or SDK work for an empty batch.
+		return results, nil
+	}
+	if err := r.ensureSDK(); err != nil {
+		return nil, err
+	}
+
+	rows, err := r.findSiaObjectsByKeys(ctx, protocol, objectKeys)
 	if err != nil {
-		return false, err
+		return nil, fmt.Errorf("failed to look up renter_objects rows: %w", err)
 	}
-	handle, err := r.sdk.SharedSpace(ctx, seed)
+
+	handle, ok, err := r.openUserSpaceHandle(ctx, userID, protocol)
 	if err != nil {
-		return false, fmt.Errorf("failed to open space handle: %w", err)
+		return nil, err
 	}
-	if _, err := handle.Object(ctx, types.Hash256(idBytes)); err != nil {
-		r.Logger().Debug("space object probe miss",
+	if !ok {
+		return results, nil // user has no space for this protocol: all absent
+	}
+
+	for i, objectKey := range objectKeys {
+		siaObj := rows[string(objectKey)]
+		if siaObj == nil || siaObj.SiaObjectID == "" {
+			// No ledger row, or staged (not pinned anywhere yet): cannot be in a space.
+			continue
+		}
+		idBytes, err := parseSiaObjectID(siaObj.SiaObjectID)
+		if err != nil {
+			r.Logger().Debug("invalid sia object id in ledger; skipping key",
+				zap.Uint("userID", userID),
+				zap.String("protocol", protocol),
+				zap.String("objectKey", string(objectKey)),
+				zap.Error(err),
+			)
+			// One corrupt row must not sink the batch; convergence stays best-effort.
+			continue
+		}
+		results[i] = r.spaceObjectPresent(ctx, userID, protocol, objectKey, types.Hash256(idBytes), handle)
+	}
+	return results, nil
+}
+
+// spaceObjectPresent reports whether id is present in the space behind handle. A miss or a
+// lookup error logs at Debug and reports absent; only a successful fetch reports present.
+func (r *RenterService) spaceObjectPresent(ctx context.Context, userID uint, protocol string, objectKey []byte, id types.Hash256, handle indexd.SpaceHandle) bool {
+	if _, err := handle.Object(ctx, id); err != nil {
+		r.Logger().Debug("space object lookup miss",
 			zap.Uint("userID", userID),
 			zap.String("protocol", protocol),
 			zap.String("objectKey", string(objectKey)),
 			zap.Error(err),
 		)
-		return false, nil // not found, or probe error -> conservatively absent
+		return false // not found or lookup error: report absent
 	}
-	return true, nil
+	return true
 }
 
 // Stop shuts down the packing loop and waits for it to exit.
@@ -1626,6 +1703,45 @@ func (r *RenterService) findSiaObject(ctx context.Context, protocol string, file
 	}
 
 	return &siaObj, nil
+}
+
+// renterKeyLookupChunk bounds how many object keys go into a single IN query so a large key
+// slice cannot exceed database placeholder limits.
+const renterKeyLookupChunk = 500
+
+// findSiaObjectsByKeys fetches every renter_objects row for (protocol, objectKey), chunking the
+// keys so no query exceeds placeholder limits. Rows are keyed by object key; keys without a
+// row are absent from the map.
+func (r *RenterService) findSiaObjectsByKeys(ctx context.Context, protocol string, objectKeys [][]byte) (map[string]*models.RenterObject, error) {
+	ctx, span := core.TraceMethod(ctx, "RenterService.findSiaObjectsByKeys")
+	defer span.End()
+	span.SetAttributes(
+		attribute.String("renter.protocol", protocol),
+		attribute.Int("renter.objectCount", len(objectKeys)),
+	)
+	keys := make([]string, 0, len(objectKeys))
+	for _, objectKey := range objectKeys {
+		keys = append(keys, string(objectKey))
+	}
+
+	var rows []models.RenterObject
+	for start := 0; start < len(keys); start += renterKeyLookupChunk {
+		end := min(start+renterKeyLookupChunk, len(keys))
+		chunk := keys[start:end]
+		if err := db.RetryableComponentLock(r, func(db *gorm.DB) *gorm.DB {
+			return db.WithContext(ctx).Model(&models.RenterObject{}).
+				Where("protocol = ? AND object_key IN ?", protocol, chunk).
+				Find(&rows)
+		}); err != nil {
+			return nil, err
+		}
+	}
+
+	byKey := make(map[string]*models.RenterObject, len(rows))
+	for i := range rows {
+		byKey[rows[i].ObjectKey] = &rows[i]
+	}
+	return byKey, nil
 }
 
 // parseSiaObjectID parses a hex-encoded types.Hash256 string.
