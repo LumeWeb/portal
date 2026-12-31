@@ -47,6 +47,8 @@ github.com/ClickHouse/clickhouse-go/v2 v2.48.0 h1:auzd4VkapQYhQF8F2Gog7s3x78Bi1J
 github.com/ClickHouse/clickhouse-go/v2 v2.48.0/go.mod h1:lBjUCPRG6RpRQdMbkXq+JV8rY0/O5lw+Z7jShgReFjM=
 github.com/DATA-DOG/go-sqlmock v1.5.2 h1:OcvFkGmslmlZibjAjaHm3L//6LiuBgolP7OputlJIzU=
 github.com/DATA-DOG/go-sqlmock v1.5.2/go.mod h1:88MAG/4G7SMwSE3CeA0ZKzrT5CiOU3OJ+JlNzwDqpNU=
+github.com/LumeWeb/sia-storage-go v0.0.0-20261214132139-760a8bad91bd h1:VFLPhp0QFF1g7MOlHob5krH5KaDkdlk/b/U5sYifx/o=
+github.com/LumeWeb/sia-storage-go v0.0.0-20261214132139-760a8bad91bd/go.mod h1:k1UHAoxJAPcQrkiKxGv1zKGCq5yl/EBCM3NCrlQFJ7g=
 github.com/LumeWeb/sia-storage-go v0.0.0-20261227102629-191c1fe07e25 h1:6v/kLaN6bDXzm0YorqXRgrKtFrv0G39yvoddI9Yt/98=
 github.com/LumeWeb/sia-storage-go v0.0.0-20261227102629-191c1fe07e25/go.mod h1:k1UHAoxJAPcQrkiKxGv1zKGCq5yl/EBCM3NCrlQFJ7g=
 github.com/MarvinJWendt/testza v0.1.0/go.mod h1:7AxNvlfeHP7Z/hDQ5JtE3OKYT3XFUeLCDE2DQninSqs=
