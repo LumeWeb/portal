@@ -57,6 +57,11 @@ type RenterService struct {
 	slabSize       int64
 	uploadOpts     []sdk.UploadOption
 
+	// objectFootprint adapts finalized objects to the redundancy gate's footprint view. It
+	// defaults to nil, in which case the concrete *sdk.Object is used directly because it
+	// satisfies core.SealedFootprint; tests substitute controlled footprints instead.
+	objectFootprint func(*sdk.Object) core.SealedFootprint
+
 	packingLoopCtx    context.Context
 	packingLoopCancel context.CancelFunc
 	packingLoopDone   chan struct{}
@@ -518,6 +523,16 @@ func (r *RenterService) pinAndStoreVia(ctx context.Context, obj *sdk.Object, buc
 		}
 		return fmt.Errorf("failed to seal object: %w", err)
 	}
+
+	// The sealed footprint must meet the configured expansion before a row is persisted.
+	if err := r.checkRedundancy([]core.SealedFootprint{r.footprintOf(objMeta)}); err != nil {
+		if delErr := cleanup(ctx, obj.ID()); delErr != nil {
+			r.Logger().Error("failed to cleanup pinned object after redundancy check failure",
+				zap.String("siaObjectID", obj.ID().String()), zap.Error(delErr))
+		}
+		return err
+	}
+
 	sealedJSON, err := json.Marshal(sealed)
 	if err != nil {
 		if delErr := cleanup(ctx, obj.ID()); delErr != nil {
@@ -555,6 +570,26 @@ func (r *RenterService) pinAndStoreVia(ctx context.Context, obj *sdk.Object, buc
 		zap.Int64("size", size),
 	)
 	return nil
+}
+
+// footprintOf returns the gate's footprint view of obj through the instance adapter. When no
+// adapter is set the concrete object is returned directly, since *sdk.Object satisfies
+// core.SealedFootprint.
+func (r *RenterService) footprintOf(obj *sdk.Object) core.SealedFootprint {
+	if r.objectFootprint != nil {
+		return r.objectFootprint(obj)
+	}
+	return obj
+}
+
+// checkRedundancy fails closed when any object's encoded footprint is below the configured
+// expansion; core.CheckSealedRedundancy holds the shared threshold formula and skip semantics.
+func (r *RenterService) checkRedundancy(objs []core.SealedFootprint) error {
+	cfg := r.Config()
+	if cfg == nil {
+		return nil
+	}
+	return core.CheckSealedRedundancy(cfg.Config(), objs)
 }
 
 // uploadDirect uploads a single object via UploadPacked, pins it, and stores

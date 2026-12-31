@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"time"
 
+	"go.lumeweb.com/portal/config"
 	"go.lumeweb.com/portal/core"
 	"go.lumeweb.com/portal/db"
 	"go.lumeweb.com/portal/db/models"
 	"go.opentelemetry.io/otel/attribute"
+	sdk "go.sia.tech/siastorage"
 	"go.uber.org/zap"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
@@ -30,6 +32,33 @@ type PackingLoopCfg struct {
 	SDK            SDK
 	StagingBackend StagingBackend
 	SlabSize       int64
+
+	// ObjectFootprint adapts finalized objects to the redundancy gate's footprint view. It
+	// defaults to nil, in which case the concrete *sdk.Object is used directly because it
+	// satisfies core.SealedFootprint; tests substitute controlled footprints instead.
+	ObjectFootprint func(*sdk.Object) core.SealedFootprint
+}
+
+// packingCoreConfig reaches the core config through the component's config manager so the
+// packing gate reads the same sia shard counts as the direct-upload path. Nil means skip.
+func packingCoreConfig(cfg PackingLoopCfg) *config.Config {
+	if cfg.Component == nil {
+		return nil
+	}
+	mgr := cfg.Component.Config()
+	if mgr == nil {
+		return nil
+	}
+	return mgr.Config()
+}
+
+// packingFootprint returns the gate's footprint view of obj through the configured adapter.
+// Without an adapter the concrete object satisfies core.SealedFootprint directly.
+func packingFootprint(cfg PackingLoopCfg, obj *sdk.Object) core.SealedFootprint {
+	if cfg.ObjectFootprint != nil {
+		return cfg.ObjectFootprint(obj)
+	}
+	return obj
 }
 
 // PackingLoop periodically batches staged small objects into packed uploads
@@ -478,6 +507,22 @@ func uploadSubGroup(ctx context.Context, cfg PackingLoopCfg, group []models.Rent
 				}
 				continue
 			}
+			// The sealed footprint must meet the configured expansion before the row may
+			// transition to uploaded; a miss reverts to staged for retry next cycle.
+			if err := core.CheckSealedRedundancy(packingCoreConfig(cfg), []core.SealedFootprint{packingFootprint(cfg, objMeta)}); err != nil {
+				cfg.Logger.Error("object redundancy below configured expansion",
+					zap.String("objectKey", uploadObj.ObjectKey),
+					zap.Error(err),
+				)
+				if _, rerr := TransitionState(cfg.Component, ctx, uploadObj.ID, models.RenterObjectStatusPacking, models.RenterObjectStatusStaged); rerr != nil {
+					cfg.Logger.Error("failed to revert packing->staged after redundancy failure", zap.Uint("id", uploadObj.ID), zap.Error(rerr))
+				}
+				if derr := cfg.SDK.DeleteObject(ctx, obj.ID()); derr != nil {
+					cfg.Logger.Error("failed to delete orphaned SDK object after redundancy failure", zap.Uint("id", uploadObj.ID), zap.Error(derr))
+				}
+				continue
+			}
+
 			sealedJSON, err := json.Marshal(sealed)
 			if err != nil {
 				cfg.Logger.Error("failed to marshal sealed object",
